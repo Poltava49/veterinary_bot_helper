@@ -152,14 +152,55 @@ def test_load_once_uses_local_template_and_disables_remote_code(
     assert calls[0]["tokenizer_config"]["local_files_only"] is True
 
 
-@pytest.mark.parametrize("finish,empty", [("length", False), ("stop", True)])
+@pytest.mark.parametrize(
+    "finish,empty,code",
+    [
+        ("length", False, "token_limit"),
+        ("stop", True, "incomplete_response"),
+        ("unexpected", False, "incomplete_response"),
+    ],
+)
 def test_incomplete_answer_is_not_sent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str, empty: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str, empty: bool, code: str
 ) -> None:
     generator = backend(tmp_path, allow_base_model=True)
     runtime(monkeypatch, generator, finish=finish, empty=empty)
-    with pytest.raises(llm.BackendError, match="не завершила"):
+    with pytest.raises(llm.BackendError, match="не завершила") as error:
         generator.generate([])
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_stream_waits_for_final_metadata_and_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str
+) -> None:
+    generator = backend(tmp_path, allow_base_model=True)
+    runtime(monkeypatch, generator)
+    generator.load()
+    events = []
+
+    def stream(*args: Any, **kwargs: Any) -> Any:
+        try:
+            yield SimpleNamespace(text="Незавершённый ", finish_reason=None)
+            yield SimpleNamespace(text="ответ.", finish_reason=finish)
+        finally:
+            events.append("closed")
+
+    generator._mlx_lm.stream_generate = stream
+    generator._runtime.synchronize = lambda: events.append("synchronized")
+    if finish == "stop":
+        assert generator.generate([]) == "Незавершённый ответ."
+    else:
+        with pytest.raises(llm.BackendError) as error:
+            generator.generate([])
+        assert error.value.code == "token_limit"
+    assert events == ["closed", "synchronized"]
+
+
+def test_backend_error_codes_are_allowlisted_and_keep_message_compatibility() -> None:
+    error = llm.BackendError("Diagnostic", code="private document or token")
+    assert error.code == "unavailable"
+    assert str(error) == "Diagnostic"
 
 
 def test_context_budget_rejects_before_generation(
@@ -169,8 +210,9 @@ def test_context_budget_rejects_before_generation(
     runtime(monkeypatch, generator)
     generator.load()
     generator._tokenizer.apply_chat_template = lambda *a, **kw: [0] * 4096
-    with pytest.raises(llm.BackendError, match="Контекст"):
+    with pytest.raises(llm.BackendError, match="Контекст") as error:
         generator.generate([])
+    assert error.value.code == "context_limit"
 
 
 def test_generation_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,8 +220,9 @@ def test_generation_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     runtime(monkeypatch, generator)
     ticks = iter([0.0, 61.0])
     monkeypatch.setattr(llm.time, "monotonic", lambda: next(ticks))
-    with pytest.raises(llm.BackendError, match="время"):
+    with pytest.raises(llm.BackendError, match="время") as error:
         generator.generate([])
+    assert error.value.code == "generation_timeout"
 
 
 def test_platform_error_does_not_load_runtime(

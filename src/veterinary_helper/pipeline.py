@@ -1,15 +1,37 @@
 """Bounded text/OCR pipeline, independent from Telegram and MLX runtimes."""
 
 import json
+import logging
 from dataclasses import dataclass
 
 from veterinary_helper.guardrails import UNSAFE_RESPONSE, VeterinaryGuardrails
-from veterinary_helper.llm import TextGenerator
+from veterinary_helper.llm import BackendError, TextGenerator
+
+logger = logging.getLogger(__name__)
 
 UNAVAILABLE = (
     "Сейчас не удалось получить ответ модели. Попробуйте позже. "
     "Если состояние животного вызывает опасения, свяжитесь с ветеринарной клиникой."
 )
+_LENGTH_FAILURE = (
+    "Ответ модели оказался слишком длинным, поэтому завершить его не удалось. "
+    "Задайте один короткий вопрос. "
+    "Если состояние животного вызывает опасения, свяжитесь с ветеринарной клиникой."
+)
+
+_BACKEND_FAILURES = {
+    "token_limit": _LENGTH_FAILURE,
+    "generation_timeout": (
+        "Модель не успела завершить ответ. Попробуйте ещё раз или задайте более короткий вопрос. "
+        "Если состояние животного вызывает опасения, свяжитесь с ветеринарной клиникой."
+    ),
+    "context_limit": (
+        "Для модели накопилось слишком много текста. Начните новый диалог или сократите вопрос "
+        "и документ. Если состояние животного вызывает опасения, свяжитесь с ветеринарной клиникой."
+    ),
+    "incomplete_response": UNAVAILABLE,
+    "unavailable": UNAVAILABLE,
+}
 
 
 @dataclass(frozen=True)
@@ -174,8 +196,14 @@ class ConversationPipeline:
         ]
         try:
             response = self.generator.generate(messages)
+        except BackendError as exc:
+            # Log only allowlisted codes, never backend text, prompts or documents.
+            code = exc.code if exc.code in _BACKEND_FAILURES else "unavailable"
+            logger.warning("Model generation failed: code=%s", code)
+            return PipelineResult(_BACKEND_FAILURES[code], route="unavailable")
         except Exception:
             # Never include backend exception text: it can contain prompts or secrets.
+            logger.warning("Model generation failed: code=unavailable")
             return PipelineResult(UNAVAILABLE, route="unavailable")
         if not isinstance(response, str) or len(response) > self.max_response_chars:
             return PipelineResult(UNSAFE_RESPONSE, route="blocked_response")

@@ -18,6 +18,15 @@ BASE_REVISION = "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b"
 class BackendError(RuntimeError):
     """Safe diagnostic: never includes the prompt, credentials or raw runtime exception."""
 
+    def __init__(self, message: str, *, code: str = "unavailable") -> None:
+        super().__init__(message)
+        # Codes, unlike exception text, may be used in static UI messages and logs.
+        self.code = (
+            code
+            if code in {"context_limit", "generation_timeout", "token_limit", "incomplete_response"}
+            else "unavailable"
+        )
+
 
 class TextGenerator(Protocol):
     """Контракт backend, который использует общий pipeline."""
@@ -119,7 +128,7 @@ class MLXGenerator:
         manifest_path: Path | None = None,
         adapter_dir: Path | None = None,
         allow_base_model: bool = False,
-        max_tokens: int = 512,
+        max_tokens: int = 1024,
         max_context_tokens: int = 4096,
         timeout_seconds: float = 60,
     ) -> None:
@@ -250,7 +259,8 @@ class MLXGenerator:
                 )
                 if len(prompt) + self.max_tokens > self.max_context_tokens:
                     raise BackendError(
-                        "Контекст слишком длинный. Начните новый диалог или сократите текст."
+                        "Контекст слишком длинный. Начните новый диалог или сократите текст.",
+                        code="context_limit",
                     )
                 started = time.monotonic()
                 parts: list[str] = []
@@ -265,15 +275,25 @@ class MLXGenerator:
                 try:
                     for chunk in stream:
                         if time.monotonic() - started > self.timeout_seconds:
-                            raise BackendError("Превышено время генерации ответа.")
+                            raise BackendError(
+                                "Превышено время генерации ответа.", code="generation_timeout"
+                            )
                         parts.append(chunk.text)
                         finish_reason = chunk.finish_reason
                 finally:
                     stream.close()
                     self._runtime.synchronize()
                 result = "".join(parts).strip()
+                if finish_reason == "length":
+                    raise BackendError(
+                        "Модель не завершила ответ. Сократите вопрос и повторите.",
+                        code="token_limit",
+                    )
                 if not result or finish_reason != "stop":
-                    raise BackendError("Модель не завершила ответ. Сократите вопрос и повторите.")
+                    raise BackendError(
+                        "Модель не завершила ответ. Сократите вопрос и повторите.",
+                        code="incomplete_response",
+                    )
                 return result
             except BackendError:
                 raise

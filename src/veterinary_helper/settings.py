@@ -22,7 +22,7 @@ class Settings:
     adapter_dir: Path | None = None
     ocr_enabled: bool = True
     allowed_user_ids: frozenset[int] = frozenset()
-    max_tokens: int = 512
+    max_tokens: int = 1024
     max_context_tokens: int = 4096
     generation_timeout_seconds: float = 60
 
@@ -62,7 +62,7 @@ class Settings:
             ) from None
         if any(value <= 0 for value in allowed_ids):
             raise ValueError("Telegram user ID должен быть положительным.")
-        max_tokens = _integer("VET_MAX_TOKENS", 512, 32, 2048)
+        max_tokens = _integer("VET_MAX_TOKENS", 1024, 32, 2048)
         context_tokens = _integer("VET_MAX_CONTEXT_TOKENS", 4096, 512, 8192)
         if context_tokens < max_tokens + 128:
             raise ValueError("Лимит контекста должен включать ответ и минимум 128 токенов входа.")
