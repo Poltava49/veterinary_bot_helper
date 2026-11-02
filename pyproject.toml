@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veterinary-helper"
+version = "0.1.0"
+description = "Русскоязычный ветеринарный Telegram-помощник"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+training = [
+    "mlx-lm[train]; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "datasets", "huggingface-hub", "PyYAML", "matplotlib", "psutil",
+]
+notebook = ["jupyterlab", "ipykernel", "nbformat"]
+bot = ["aiogram>=3,<4", "python-dotenv"]
+ocr = ["Pillow", "pytesseract"]
+
+[project.scripts]
+vet-bot = "veterinary_helper.bot:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,38 @@
+# Environments and secrets
+.vet_bot/
+.venv/
+.env
+.env.*
+!.env.example
+
+# Local datasets, weights, experiment outputs and user files
+/data/**
+!/data/raw/
+!/data/raw/.gitkeep
+!/data/processed/
+!/data/processed/.gitkeep
+!/data/evaluation/
+!/data/evaluation/.gitkeep
+/artifacts/**
+!/artifacts/models/
+!/artifacts/models/.gitkeep
+!/artifacts/runs/
+!/artifacts/runs/.gitkeep
+/runtime/
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Exact backup of the initial notebook, including its outputs
+/notebooks/archive/
+.ipynb_checkpoints/
+
+# Python and OS
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.DS_Store

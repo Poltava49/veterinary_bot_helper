@@ -1,0 +1,31 @@
+# Starting experiment settings, NOT a measured memory budget.
+# The training runner will be implemented in the next stage.
+experiment_name: qwen3_vet_english_smoke
+seed: 42
+mode: smoke
+language_mode: english_only  # future alternative: mixed_ru_en
+model:
+  source_id: Qwen/Qwen3-4B-Instruct-2507
+  source_revision: null  # must be pinned to a commit before training
+  mlx_id: mlx-community/Qwen3-4B-Instruct-2507-4bit
+  mlx_revision: null     # must be pinned to a commit before training
+  local_path: artifacts/models/qwen3-4b-instruct-2507-4bit
+dataset:
+  id: viggovet/Veterinary-Med
+  revision: null         # gated: access approval required
+  raw_dir: data/raw
+  processed_dir: data/processed
+  evaluation_dir: data/evaluation
+  species_scope: all_available
+  smoke_max_examples: 100
+training:
+  backend: mlx_lm
+  quantized_base: true
+  batch_size: 1
+  max_seq_length: 512
+  lora_rank: 8
+  num_layers: 8
+  learning_rate: 0.00001
+  smoke_steps: 20
+  mask_prompt: true
+output_dir: artifacts/runs
