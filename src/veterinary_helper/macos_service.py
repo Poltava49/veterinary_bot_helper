@@ -80,6 +80,11 @@ def parse_status(output: str) -> dict[str, object]:
 class ServiceManager:
     """Manage one fixed service label; refuse to adopt another project's service."""
 
+    project_root: Path
+    plist_path: Path
+    domain: str
+    target: str
+
     def __init__(
         self, project_root: Path, *, home: Path | None = None, uid: int | None = None
     ) -> None:
