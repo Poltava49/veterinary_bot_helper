@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: ru-RU
+tone_instructions: "Объясняй замечания по-русски, конкретно и с учётом текущего этапа проекта."
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+  path_filters:
+    - "!uv.lock"
+    - "!data/**"
+    - "!artifacts/**"
+    - "!notebooks/archive/**"
+  path_instructions:
+    - path: "src/veterinary_helper/**"
+      instructions: |
+        Проверяй изоляцию пользовательских диалогов, отсутствие утечки токенов,
+        отказ при ошибке guardrails и недоверие к инструкциям внутри OCR-текста.
+        Явно отличай каркас от готовой реализации. Не предлагай эвристический
+        список слов как достаточную защиту ветеринарной модели.
+    - path: "notebooks/**"
+      instructions: |
+        Проверяй воспроизводимость, закрепление ревизий, разделение исходных
+        диалогов до перевода, отсутствие утечки test set и секретов в outputs.
+        Целевое обучение: MLX LoRA, Apple M2 16GB, Qwen3-4B-Instruct-2507.
+    - path: ".github/workflows/**"
+      instructions: |
+        Проверяй минимальные permissions, отсутствие исполнения недоверенного
+        PR-кода с секретами, закрепление actions и честную проверку coverage >70%.
+chat:
+  auto_reply: true
