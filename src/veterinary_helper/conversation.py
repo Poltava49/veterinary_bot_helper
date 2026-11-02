@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, TypeVar
 
+from veterinary_helper import diagnostics
 from veterinary_helper.dialogue import active_history
 from veterinary_helper.ocr import OCRError, OCRResult
 from veterinary_helper.pipeline import PipelineResult, encode_history_input
@@ -213,28 +214,84 @@ class ConversationService:
 
     def _admit(self, session: Session, *, record: bool = True) -> ServiceReply | None:
         if self._closed or session.busy or self._queued >= self.max_queue_size:
+            diagnostics.record("rejected", stage="queue", code="busy", queue_depth=self._queued)
             return ServiceReply(BUSY)
         if self._clock() - session.last_request < self.rate_limit_seconds:
+            diagnostics.record(
+                "rejected", stage="queue", code="rate_limited", queue_depth=self._queued
+            )
             return ServiceReply("Вы отправляете запросы слишком часто. Подождите пару секунд.")
         if record:
             session.last_request = self._clock()
         return None
 
-    async def _work(self, session: Session, operation: Callable[[], T]) -> T:
+    async def _work(
+        self, session: Session, operation: Callable[[], T], *, stage: str = "pipeline"
+    ) -> T:
         if self._closed or self._queued >= self.max_queue_size:
+            diagnostics.record("rejected", stage="queue", code="busy", queue_depth=self._queued)
             raise QueueFullError
         revision = session.revision
         session.busy = True
         self._queued += 1
         loop = asyncio.get_running_loop()
-        deadline = time.monotonic() + self.request_timeout_seconds
+        queued_at = time.monotonic()
+        deadline = queued_at + self.request_timeout_seconds
+        diagnostics.record("queued", stage="queue", queue_depth=self._queued)
 
         def guarded_operation() -> T:
+            started_at = time.monotonic()
+            wait_ms = (started_at - queued_at) * 1000
             if self._closed or session.revision != revision:
+                diagnostics.record(
+                    "cancelled", stage=stage, code="cancelled", queue_wait_ms=wait_ms
+                )
                 raise WorkCancelledError
-            if time.monotonic() >= deadline:
+            if started_at >= deadline:
+                diagnostics.record("timeout", stage="queue", code="timeout", queue_wait_ms=wait_ms)
                 raise TimeoutError
-            return operation()
+            diagnostics.record(
+                "started", stage=stage, queue_wait_ms=wait_ms, queue_depth=self._queued
+            )
+            code = "ok"
+            try:
+                return operation()
+            except TimeoutError:
+                code = "timeout"
+                raise
+            except OCRError as error:
+                known_codes = {
+                    "unavailable",
+                    "languages",
+                    "size",
+                    "file",
+                    "format",
+                    "pixels",
+                    "frames",
+                    "timeout",
+                    "result",
+                    "empty",
+                    "text_size",
+                    "quality",
+                }
+                code = error.code if error.code in known_codes else "error"
+                raise
+            except Exception:
+                code = "error"
+                raise
+            finally:
+                # This measures physical work, even when the async caller timed out.
+                # A finished event does not mean that a reply was delivered.
+                if code == "ok" and (self._closed or session.revision != revision):
+                    code = "cancelled"
+                diagnostics.record(
+                    "finished",
+                    stage=stage,
+                    code=code,
+                    duration_ms=(time.monotonic() - started_at) * 1000,
+                    queue_wait_ms=wait_ms,
+                    queue_depth=self._queued,
+                )
 
         future = loop.run_in_executor(self._executor, guarded_operation)
 
@@ -257,6 +314,17 @@ class ConversationService:
         future.add_done_callback(finished)
         try:
             return await asyncio.wait_for(asyncio.shield(future), self.request_timeout_seconds)
+        except TimeoutError:
+            if not future.done():
+                diagnostics.record(
+                    "timeout", stage="queue", code="timeout", queue_depth=self._queued
+                )
+            raise
+        except asyncio.CancelledError:
+            diagnostics.record(
+                "cancelled", stage="queue", code="cancelled", queue_depth=self._queued
+            )
+            raise
         finally:
             # Release completed work synchronously before admitting the next request.
             # Timed-out work retains its slot until the real Future completes.
@@ -277,6 +345,7 @@ class ConversationService:
     def finish_request(self, request: RequestToken, reply: ServiceReply) -> ServiceReply:
         """Suppress stale successes and failures, and guard subsequent delivery."""
         if not self.is_request_current(request):
+            diagnostics.record("cancelled", stage="queue", code="cancelled")
             return ServiceReply(EXPIRED, route="cancelled")
         return replace(reply, request=request)
 
@@ -292,6 +361,7 @@ class ConversationService:
             )
             return result
         except Exception:
+            diagnostics.record("error", stage="pipeline", code="error")
             return PipelineResult(FAILED, route="unavailable")
 
     async def text(self, chat_id: int, user_id: int, text: str) -> ServiceReply:
@@ -368,7 +438,7 @@ class ConversationService:
                 return ocr.extract(path)
 
         try:
-            result = await self._work(session, recognize)
+            result = await self._work(session, recognize, stage="ocr")
         except TimeoutError:
             return self.finish_request(request, ServiceReply(TIMEOUT))
         except QueueFullError:

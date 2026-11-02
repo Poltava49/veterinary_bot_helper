@@ -2,7 +2,9 @@
 
 import logging
 from dataclasses import dataclass
+from time import monotonic
 
+from veterinary_helper import diagnostics
 from veterinary_helper.dialogue import (
     active_history,
     decode_history_input,
@@ -156,6 +158,7 @@ class ConversationPipeline:
         try:
             decision = self.guardrails.check_request(text, history=previous, document=document)
         except Exception:
+            diagnostics.record("error", stage="guardrail", code="guardrail_error")
             return PipelineResult(UNSAFE_RESPONSE, route="guardrail_error")
         if decision.response is not None:
             return PipelineResult(decision.response, route=decision.route)
@@ -186,24 +189,40 @@ class ConversationPipeline:
             *_model_history(previous),
             {"role": "user", "content": model_current_input(text, previous, document)},
         ]
+        started = monotonic()
         try:
             response = self.generator.generate(messages)
         except BackendError as exc:
             # Log only allowlisted codes, never backend text, prompts or documents.
             code = exc.code if exc.code in _BACKEND_FAILURES else "unavailable"
+            diagnostics.record(
+                "error", stage="generation", code=code, duration_ms=(monotonic() - started) * 1000
+            )
             logger.warning("Model generation failed: code=%s", code)
             return PipelineResult(_BACKEND_FAILURES[code], route="unavailable")
         except Exception:
+            diagnostics.record(
+                "error",
+                stage="generation",
+                code="unavailable",
+                duration_ms=(monotonic() - started) * 1000,
+            )
             # Never include backend exception text: it can contain prompts or secrets.
             logger.warning("Model generation failed: code=unavailable")
             return PipelineResult(UNAVAILABLE, route="unavailable")
+        diagnostics.record(
+            "finished", stage="generation", duration_ms=(monotonic() - started) * 1000
+        )
         if not isinstance(response, str) or len(response) > self.max_response_chars:
+            diagnostics.record("rejected", stage="guardrail", code="blocked_response")
             return PipelineResult(UNSAFE_RESPONSE, route="blocked_response")
         source = document if document is not None else latest_history_document(previous)
         try:
             accepted = self.guardrails.check_response(response, source=source)
         except Exception:
+            diagnostics.record("error", stage="guardrail", code="guardrail_error")
             return PipelineResult(UNSAFE_RESPONSE, route="guardrail_error")
         if not accepted:
+            diagnostics.record("rejected", stage="guardrail", code="blocked_response")
             return PipelineResult(UNSAFE_RESPONSE, route="blocked_response")
         return PipelineResult(response.strip(), remember=True, route="in_domain")
