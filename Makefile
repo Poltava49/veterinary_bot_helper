@@ -1,12 +1,12 @@
 .DEFAULT_GOAL := help
 UV := uv
-RUN := $(UV) run --locked --no-default-groups --group dev
+RUN := $(UV) run --locked --no-default-groups --group dev --extra bot --extra ocr
 
 .PHONY: help setup lint format format-check types test test-cov security check
 help:
 	@echo "make setup | lint | format | format-check | types | test-cov | security | check"
 setup:
-	$(UV) sync --locked --no-default-groups --group dev
+	$(UV) sync --locked --no-default-groups --group dev --extra bot --extra ocr
 lint:
 	$(RUN) ruff check src tests scripts notebooks
 	$(RUN) dotenv-linter .env.example
