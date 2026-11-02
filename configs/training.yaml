@@ -6,13 +6,13 @@ mode: smoke
 language_mode: english_only  # future alternative: mixed_ru_en
 model:
   source_id: Qwen/Qwen3-4B-Instruct-2507
-  source_revision: null  # must be pinned to a commit before training
+  source_revision: cdbee75f17c01a7cc42f958dc650907174af0554  # reference, not conversion provenance
   mlx_id: mlx-community/Qwen3-4B-Instruct-2507-4bit
-  mlx_revision: null     # must be pinned to a commit before training
+  mlx_revision: 50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b
   local_path: artifacts/models/qwen3-4b-instruct-2507-4bit
 dataset:
   id: viggovet/Veterinary-Med
-  revision: null         # gated: access approval required
+  revision: 4387816e213757dc0e9098c88698f92138a04106  # gated; content access not yet confirmed
   raw_dir: data/raw
   processed_dir: data/processed
   evaluation_dir: data/evaluation

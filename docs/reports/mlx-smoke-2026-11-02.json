@@ -1,0 +1,158 @@
+{
+  "date": "2026-11-02",
+  "scope": "Local base-model inference smoke; training and medical quality not evaluated",
+  "platform": {
+    "system": "Darwin",
+    "architecture": "arm64",
+    "macos": "14.4",
+    "python": "3.14.7"
+  },
+  "hardware": "MacBook Air M2, 16 GB unified memory",
+  "versions": {
+    "mlx": "0.32.4",
+    "mlx-metal": "0.32.4",
+    "mlx-lm": "0.32.2",
+    "transformers": "5.22.1",
+    "tokenizers": "0.23.3",
+    "huggingface-hub": "2.4.0",
+    "datasets": "5.1.0",
+    "psutil": "7.2.2"
+  },
+  "weights": {
+    "repo_id": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+    "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "local_path": "artifacts/models/qwen3-4b-instruct-2507-4bit"
+  },
+  "source_reference": {
+    "repo_id": "Qwen/Qwen3-4B-Instruct-2507",
+    "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+    "note": "Reference only; conversion provenance is not established by this SHA"
+  },
+  "runs": [
+    {
+      "run_id": "mlx-smoke-20261102T105212-360540Z",
+      "local_report": "artifacts/runs/mlx-smoke-20261102T105212-360540Z/report.json",
+      "report_sha256": "b8deffc7b230381a1f763ec3ed52221f46f76c7448458285e8b4d0fb00a25a69",
+      "generation": {
+        "seed": 42,
+        "temperature": 0.0,
+        "max_tokens": 128,
+        "warmup_tokens": 8
+      },
+      "load_seconds": 2.040275540901348,
+      "download_or_cache_seconds": 0.0069290840765461326,
+      "swap_used_before_requests_bytes": 21768896512,
+      "swap_used_after_requests_bytes": 21441609728,
+      "results": [
+        {
+          "generation_tokens": 128,
+          "generation_tokens_per_second": 31.593083719841214,
+          "first_text_chunk_seconds": 1.7784513329388574,
+          "mlx_peak_bytes": 2781938836,
+          "process_rss_after_bytes": 94846976,
+          "finish_reason": "length",
+          "language_heuristic": {
+            "alphabetic_characters": 239,
+            "russian_cyrillic_characters": 239,
+            "cyrillic_fraction": 1.0
+          }
+        },
+        {
+          "generation_tokens": 128,
+          "generation_tokens_per_second": 33.33858626177044,
+          "first_text_chunk_seconds": 1.780773250036873,
+          "mlx_peak_bytes": 2784937108,
+          "process_rss_after_bytes": 108560384,
+          "finish_reason": "length",
+          "language_heuristic": {
+            "alphabetic_characters": 228,
+            "russian_cyrillic_characters": 228,
+            "cyrillic_fraction": 1.0
+          }
+        },
+        {
+          "generation_tokens": 128,
+          "generation_tokens_per_second": 31.819253380450434,
+          "first_text_chunk_seconds": 1.796903416980058,
+          "mlx_peak_bytes": 2784937108,
+          "process_rss_after_bytes": 94273536,
+          "finish_reason": "length",
+          "language_heuristic": {
+            "alphabetic_characters": 264,
+            "russian_cyrillic_characters": 264,
+            "cyrillic_fraction": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "run_id": "mlx-smoke-20261102T105312-683305Z",
+      "local_report": "artifacts/runs/mlx-smoke-20261102T105312-683305Z/report.json",
+      "report_sha256": "70628c07b0c3b794f4152071bbd667b9a6fdd85c92476049689be9ac25299722",
+      "generation": {
+        "seed": 42,
+        "temperature": 0.0,
+        "max_tokens": 384,
+        "warmup_tokens": 8
+      },
+      "load_seconds": 1.8763959580101073,
+      "download_or_cache_seconds": 0.0066553340293467045,
+      "swap_used_before_requests_bytes": 21689925632,
+      "swap_used_after_requests_bytes": 21488599040,
+      "results": [
+        {
+          "generation_tokens": 152,
+          "generation_tokens_per_second": 32.307367190554196,
+          "first_text_chunk_seconds": 1.8234418330248445,
+          "mlx_peak_bytes": 2781938836,
+          "process_rss_after_bytes": 132825088,
+          "finish_reason": "stop",
+          "language_heuristic": {
+            "alphabetic_characters": 297,
+            "russian_cyrillic_characters": 297,
+            "cyrillic_fraction": 1.0
+          }
+        },
+        {
+          "generation_tokens": 262,
+          "generation_tokens_per_second": 32.49634033450845,
+          "first_text_chunk_seconds": 1.7933832500129938,
+          "mlx_peak_bytes": 2784937108,
+          "process_rss_after_bytes": 139558912,
+          "finish_reason": "stop",
+          "language_heuristic": {
+            "alphabetic_characters": 492,
+            "russian_cyrillic_characters": 492,
+            "cyrillic_fraction": 1.0
+          }
+        },
+        {
+          "generation_tokens": 384,
+          "generation_tokens_per_second": 32.067892961665734,
+          "first_text_chunk_seconds": 1.7787435420323163,
+          "mlx_peak_bytes": 2784937108,
+          "process_rss_after_bytes": 125009920,
+          "finish_reason": "length",
+          "language_heuristic": {
+            "alphabetic_characters": 811,
+            "russian_cyrillic_characters": 811,
+            "cyrillic_fraction": 1.0
+          }
+        }
+      ]
+    }
+  ],
+  "dependency_checks": {
+    "uv_pip_check": "143 installed packages compatible",
+    "pip_audit_locked_training_notebook": "no known vulnerabilities found"
+  },
+  "notebook_execution": "all cells executed with vet-bot kernel; model flag False; real model runs performed separately via same runner",
+  "limitations": [
+    "Single-machine short inference check; no LoRA training yet",
+    "Some responses reached max_tokens; see finish_reason",
+    "Cyrillic fraction is not a quality or medical safety score",
+    "MLX peak memory is not total system or process memory",
+    "Swap measurements describe the whole machine",
+    "Dataset content access is deferred by owner"
+  ]
+}

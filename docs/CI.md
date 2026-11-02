@@ -18,7 +18,8 @@ Workflow `.github/workflows/ci.yml` запускается на pull request, pu
 
 CI не устанавливает MLX, не скачивает модель/датасет, не обращается к Telegram.
 Training и notebook extras целиком не входят в текущий аудит зависимостей;
-их проверка на Apple Silicon относится к этапу подготовки MLX-окружения.
+их локальная проверка на Apple Silicon описана в [MLX_ENVIRONMENT.md](MLX_ENVIRONMENT.md).
+Обычный Linux CI по-прежнему не устанавливает и не проверяет MLX runtime.
 Успешный CI не доказывает медицинскую корректность модели.
 
 Порог применяется к суммарным числам строк и ветвей из `coverage.json`:
