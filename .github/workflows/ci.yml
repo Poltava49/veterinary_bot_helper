@@ -28,7 +28,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Run Ruff
         run: uv run --no-sync ruff check src tests scripts notebooks
 
@@ -46,7 +46,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Run Format
         run: uv run --no-sync ruff format --check src tests scripts notebooks
 
@@ -64,7 +64,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Run Mypy
         run: uv run --no-sync mypy
 
@@ -82,7 +82,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Run Dotenv
         run: uv run --no-sync dotenv-linter .env.example
 
@@ -100,7 +100,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Bandit source scan
         run: uv run --no-sync bandit -r src scripts
       - name: Export locked CI, bot and OCR dependencies with hashes
@@ -126,7 +126,7 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - name: Install locked development dependencies
-        run: uv sync --locked --no-default-groups --group dev
+        run: uv sync --locked --no-default-groups --group dev --extra bot --extra ocr
       - name: Run tests with line and branch coverage
         run: uv run --no-sync pytest --cov=veterinary_helper --cov-branch --cov-report=term-missing --cov-report=json --cov-report=xml
       - name: Require coverage strictly greater than 70 percent
