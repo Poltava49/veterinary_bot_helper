@@ -46,6 +46,7 @@ class Session(BaseSession):
         self.actions: list[SendChatAction] = []
         self.events: list[str] = []
         self.failed_action = False
+        self.commands: list[str] = []
 
     async def close(self) -> None:
         pass
@@ -72,7 +73,10 @@ class Session(BaseSession):
         if isinstance(method, GetFile):
             self.downloads += 1
             return File(file_id=method.file_id, file_unique_id="unique", file_path="document.jpg")
-        if isinstance(method, AnswerCallbackQuery | SetMyCommands):
+        if isinstance(method, SetMyCommands):
+            self.commands = [command.command for command in method.commands]
+            return True
+        if isinstance(method, AnswerCallbackQuery):
             return True
         raise AssertionError(f"Unexpected Telegram method {type(method).__name__}")
 
@@ -149,6 +153,8 @@ def test_commands_buttons_text_and_duplicate_updates() -> None:
                 await dispatcher.feed_update(bot, update(number, text=value))
             assert len(session.sent) == 11
             assert "Демо режим" in session.sent[0].text
+            assert "Завершить диалог" in session.sent[0].text
+            assert "/end" in session.sent[1].text
             assert "Telegram" in session.sent[2].text
             assert "Неизвестная" in session.sent[-2].text
             assert session.sent[-1].parse_mode is None
@@ -365,6 +371,7 @@ def test_polling_registers_commands_and_closes_on_failure(monkeypatch: pytest.Mo
         with pytest.raises(RuntimeError, match="polling failed"):
             await module.run_bot("unused", app)
         assert app._closed
+        assert "end" in session.commands
 
     asyncio.run(scenario())
 
@@ -642,6 +649,219 @@ def test_dispatcher_shutdown_stops_typing_before_worker_release(fast_typing: Non
             await pending
         finally:
             pipeline.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("command", ["/end", "Завершить диалог"])
+def test_end_dialogue_acknowledges_and_next_question_has_no_history(command: str) -> None:
+    class HistoryPipeline(Pipeline):
+        def __init__(self) -> None:
+            super().__init__()
+            self.histories: list[list[dict[str, str]]] = []
+
+        def reply(
+            self, text: str, *, history: Any = None, document: str | None = None
+        ) -> PipelineResult:
+            self.histories.append(list(history or []))
+            return super().reply(text, history=history, document=document)
+
+    async def scenario() -> None:
+        pipeline, session = HistoryPipeline(), Session()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            await dispatcher.feed_update(bot, update(1, text="Кот, 8 лет, зуд"))
+            assert session.sent[-1].text == "Ответ <без HTML> на русском"
+            keyboard = session.sent[-1].reply_markup
+            assert any(
+                button.text == "Завершить диалог" for row in keyboard.keyboard for button in row
+            )
+            await dispatcher.feed_update(bot, update(2, text="Симптом сохраняется"))
+            assert pipeline.histories[-1]
+            await dispatcher.feed_update(bot, update(3, text=command))
+            assert "Диалог завершён" in session.sent[-1].text
+            assert "очищен" in session.sent[-1].text
+            await dispatcher.feed_update(bot, update(4, text="Собака, 3 года, зуд"))
+            assert pipeline.histories[-1] == []
+            assert len(pipeline.calls) == 3
+            assert len(session.sent) == 4
+        finally:
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_end_invalidates_document_confirmation_but_stale_button_explains_expiry() -> None:
+    from veterinary_helper.conversation import EXPIRED
+
+    async def scenario() -> None:
+        pipeline, session = Pipeline(), Session()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            preview = await app.image(7, 7, b"image")
+            assert preview.confirmation_token
+            await dispatcher.feed_update(bot, update(1, text="/end"))
+            await dispatcher.feed_update(bot, callback(2, preview.confirmation_token))
+            assert len(session.sent) == 2
+            assert "Диалог завершён" in session.sent[0].text
+            assert session.sent[1].text == EXPIRED
+            assert not pipeline.calls
+        finally:
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["text", "confirm", "image"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_end_stops_typing_and_suppresses_late_worker_results(
+    fast_typing: None, kind: str, fails: bool
+) -> None:
+    class EndPipeline(BlockingPipeline):
+        def reply(
+            self, text: str, *, history: Any = None, document: str | None = None
+        ) -> PipelineResult:
+            result = super().reply(text, history=history, document=document)
+            if fails:
+                raise RuntimeError("private-model-error")
+            return result
+
+    class EndOCR(BlockingOCR):
+        def extract(self, image: Path) -> OCRResult:
+            result = super().extract(image)
+            if fails:
+                raise RuntimeError("private-ocr-error")
+            return result
+
+    async def scenario() -> None:
+        pipeline, ocr, session = EndPipeline(), EndOCR(), Session()
+        app = ConversationService(pipeline, ocr if kind == "image" else OCR(), rate_limit_seconds=0)
+        worker = ocr if kind == "image" else pipeline
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        pending: asyncio.Task[Any] | None = None
+        try:
+            request = await generation_update(app, kind)
+            pending = asyncio.create_task(dispatcher.feed_update(bot, request))
+            await wait_for_actions(session, 2)
+            assert worker.started.is_set()
+            await dispatcher.feed_update(bot, update(2, text="Завершить диалог"))
+            assert len(session.sent) == 1
+            assert "Диалог завершён" in session.sent[0].text
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+            worker.release.set()
+            await pending
+            assert len(session.sent) == 1
+            assert app._sessions[(7, 7)].history == []
+            assert app._sessions[(7, 7)].pending is None
+        finally:
+            pipeline.release.set()
+            ocr.release.set()
+            if pending is not None:
+                await pending
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_end_during_download_prevents_late_preview_or_download_error(
+    fast_typing: None, fails: bool
+) -> None:
+    class DownloadSession(Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started, self.release = asyncio.Event(), asyncio.Event()
+
+        async def stream_content(self, url: str, **kwargs: Any) -> AsyncGenerator[bytes, None]:
+            self.started.set()
+            await self.release.wait()
+            if fails:
+                raise RuntimeError("private-download-error")
+            yield self.payload
+
+    async def scenario() -> None:
+        pipeline, session = Pipeline(), DownloadSession()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        pending: asyncio.Task[Any] | None = None
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, await generation_update(app, "image"))
+            )
+            await asyncio.wait_for(session.started.wait(), 1)
+            await wait_for_actions(session, 2)
+            await dispatcher.feed_update(bot, update(2, text="/end"))
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+            session.release.set()
+            await pending
+            assert len(session.sent) == 1
+            assert "Диалог завершён" in session.sent[0].text
+            assert app._sessions[(7, 7)].pending is None
+            assert not pipeline.calls
+        finally:
+            session.release.set()
+            if pending is not None:
+                await pending
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_end_between_answer_chunks_prevents_remaining_old_chunks() -> None:
+    class LongPipeline(Pipeline):
+        def reply(
+            self, text: str, *, history: Any = None, document: str | None = None
+        ) -> PipelineResult:
+            return PipelineResult("а" * 9000, True)
+
+    class ChunkSession(Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first_chunk, self.release = asyncio.Event(), asyncio.Event()
+
+        async def make_request(self, bot: Bot, method: Any, timeout: Any = None) -> Any:
+            result = await super().make_request(bot, method, timeout)
+            if isinstance(method, SendMessage) and method.text == "а" * 4000:
+                self.first_chunk.set()
+                await self.release.wait()
+            return result
+
+    async def scenario() -> None:
+        session = ChunkSession()
+        app = ConversationService(LongPipeline(), OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        pending: asyncio.Task[Any] | None = None
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="Кот, 8 лет, зуд"))
+            )
+            await asyncio.wait_for(session.first_chunk.wait(), 1)
+            await dispatcher.feed_update(bot, update(2, text="/end"))
+            session.release.set()
+            await pending
+            assert len(session.sent) == 2
+            assert "Диалог завершён" in session.sent[-1].text
+        finally:
+            session.release.set()
+            if pending is not None:
+                await pending
             await app.close()
             await bot.session.close()
 
