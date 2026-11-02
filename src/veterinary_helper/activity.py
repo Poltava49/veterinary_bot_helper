@@ -6,6 +6,8 @@ import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
+from veterinary_helper import diagnostics
+
 Key = tuple[int, int]
 
 
@@ -27,7 +29,9 @@ class TypingActivities:
                 started = loop.time()
                 await asyncio.wait_for(send(), timeout=self.request_timeout)
                 await asyncio.sleep(max(0, self.interval - (loop.time() - started)))
-        except Exception:
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                diagnostics.record("timeout", stage="telegram_typing", code="timeout")
             # Activity must never block the answer or log request/exception data.
             logging.getLogger(__name__).warning("telegram_activity_failed")
 

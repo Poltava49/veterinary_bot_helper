@@ -7,10 +7,13 @@ import io
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
+from veterinary_helper import diagnostics
 from veterinary_helper.activity import TypingActivities
 from veterinary_helper.conversation import ConversationService, ServiceReply
+from veterinary_helper.telegram_diagnostics import observe_request, telegram_error_code
 
 if TYPE_CHECKING:
     from aiogram import Dispatcher
@@ -162,12 +165,22 @@ def build_dispatcher(
                         ]
                     ]
                 )
+            started = monotonic()
             try:
                 await message.answer(chunk, reply_markup=markup, parse_mode=None)
-            except TelegramAPIError:
+            except Exception as error:
+                diagnostics.record(
+                    "error",
+                    stage="telegram_send",
+                    code=telegram_error_code(error),
+                    duration_ms=(monotonic() - started) * 1000,
+                )
                 # No traceback, raw request, token, or medical text in logs.
                 logging.getLogger(__name__).warning("telegram_send_failed")
                 return
+            diagnostics.record(
+                "finished", stage="telegram_send", duration_ms=(monotonic() - started) * 1000
+            )
 
     async def process(message: Message, user_id: int, operation: Awaitable[ServiceReply]) -> None:
         bot = message.bot
@@ -177,9 +190,18 @@ def build_dispatcher(
         key = (message.chat.id, user_id)
 
         async def chat_action() -> object:
-            return await bot.send_chat_action(
-                chat_id=message.chat.id, action="typing", request_timeout=2
-            )
+            try:
+                return await bot.send_chat_action(
+                    chat_id=message.chat.id, action="typing", request_timeout=2
+                )
+            except TimeoutError:
+                # TypingActivities observes native and wait_for timeouts once.
+                raise
+            except Exception as error:
+                diagnostics.record(
+                    "error", stage="telegram_typing", code=telegram_error_code(error)
+                )
+                raise
 
         async with activities.show(key, chat_action):
             reply = await operation
@@ -334,11 +356,18 @@ def build_dispatcher(
         request = service.capture_request(message.chat.id, user_id)
 
         async def load_image() -> ServiceReply:
+            started = monotonic()
             try:
                 with LimitedBuffer(service.max_image_bytes) as destination:
                     await bot.download(attachment.file_id, destination=destination, timeout=20)
                     payload = destination.getvalue()
-            except Exception:
+            except Exception as error:
+                diagnostics.record(
+                    "error",
+                    stage="telegram_download",
+                    code=telegram_error_code(error),
+                    duration_ms=(monotonic() - started) * 1000,
+                )
                 return service.finish_request(
                     request,
                     ServiceReply(
@@ -346,6 +375,9 @@ def build_dispatcher(
                         "Проверьте размер файла и попробуйте ещё раз."
                     ),
                 )
+            diagnostics.record(
+                "finished", stage="telegram_download", duration_ms=(monotonic() - started) * 1000
+            )
             return await service.image(
                 message.chat.id, user_id, payload, caption=message.caption or "", request=request
             )
@@ -396,6 +428,7 @@ async def run_bot(
 
     try:
         bot = Bot(token=token)
+        bot.session.middleware(observe_request)
         dispatcher = build_dispatcher(service, allowed_user_ids=allowed_user_ids)
         cleanup_task = asyncio.create_task(cleanup())
         await bot.set_my_commands(

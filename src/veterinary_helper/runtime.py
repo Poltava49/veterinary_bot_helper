@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from veterinary_helper import diagnostics
 from veterinary_helper.llm import BackendError, DemoGenerator, MLXGenerator, TextGenerator
 from veterinary_helper.settings import Settings
 
@@ -129,6 +130,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger = logging.getLogger(name)
         logger.addHandler(logging.NullHandler())
         logger.propagate = False
+    if args.check:
+        _execute(args)
+    else:
+        root = args.project_root or Path(os.getenv("VET_PROJECT_ROOT") or Path.cwd())
+        with diagnostics.diagnostics_session(root.expanduser().resolve()):
+            _execute(args)
+
+
+def _execute(args: argparse.Namespace) -> None:
     try:
         settings = load_settings(args.project_root)
         if args.check:
@@ -136,6 +146,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             raise SystemExit(0 if report["artifacts_valid"] and report["ocr_ready"] else 1)
         if not settings.telegram_bot_token:
+            diagnostics.record("error", stage="startup", code="configuration")
             raise SystemExit(
                 "Задайте TELEGRAM_BOT_TOKEN в окружении или .env проекта. "
                 "Проверка без Telegram: vet-bot --check. См. docs/TELEGRAM.md."
@@ -145,15 +156,26 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         with instance_lock(settings.project_root):
             asyncio.run(run_bot(settings.telegram_bot_token, create_service(settings)))
-    except (BackendError, ValueError) as exc:
+    except BackendError as exc:
+        diagnostics.record("error", stage="startup", code=exc.code)
         raise SystemExit(str(exc)) from None
-    except (ImportError, OSError):
+    except ValueError as exc:
+        diagnostics.record("error", stage="startup", code="configuration")
+        raise SystemExit(str(exc)) from None
+    except ImportError:
+        diagnostics.record("error", stage="startup", code="dependency")
+        raise SystemExit(
+            "Проверьте зависимости и файлы конфигурации. См. docs/TELEGRAM.md."
+        ) from None
+    except OSError:
+        diagnostics.record("error", stage="startup", code="io_error")
         raise SystemExit(
             "Проверьте зависимости и файлы конфигурации. См. docs/TELEGRAM.md."
         ) from None
     except KeyboardInterrupt:
         pass
     except Exception:
+        diagnostics.record("error", stage="startup", code="error")
         raise SystemExit(
             "Бот остановлен из-за ошибки. Проверьте настройки и соединение с Telegram."
         ) from None
