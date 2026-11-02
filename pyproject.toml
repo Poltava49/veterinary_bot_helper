@@ -24,3 +24,39 @@ vet-bot = "veterinary_helper.bot:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8,<2", "mypy>=1.15,<2", "pip-audit>=2.9,<3",
+    "pytest>=8.3,<10", "pytest-cov>=6,<8", "ruff>=0.11,<1",
+    "dotenv-linter>=0.7,<1", "nbformat>=5.10,<6", "PyYAML>=6,<7",
+    "jsonschema>=4.23,<5",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [".vet_bot", "data", "artifacts", "notebooks/archive"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config -ra"
+
+[tool.coverage.run]
+branch = true
+source = ["veterinary_helper"]
+
+[tool.coverage.report]
+show_missing = true
+precision = 2
+
+[tool.bandit]
+exclude_dirs = ["tests", ".vet_bot", ".venv", "data", "artifacts"]

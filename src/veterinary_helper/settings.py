@@ -4,8 +4,8 @@
 Корень проекта передаётся явно либо через VET_PROJECT_ROOT.
 """
 
-from dataclasses import dataclass, field
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 

@@ -1,0 +1,57 @@
+name: AI Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    name: AI Review
+    # Enable after adding OPENROUTER_API_KEY; deferred by repository owner.
+    if: >-
+      vars.AI_REVIEW_ENABLED == 'true' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require OpenRouter secret
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::Add OPENROUTER_API_KEY in repository Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+      - name: Run AI Review
+        uses: Nikita-Filonov/ai-review@f8a89cd04c280197e4f3f3d9de51a165e8408909 # v0.56.0
+        with:
+          review-command: run-summary
+        env:
+          LLM__PROVIDER: OPENROUTER
+          LLM__META__MODEL: "openrouter/auto"
+          LLM__META__TEMPERATURE: "0.1"
+          LLM__META__MAX_TOKENS: "6000"
+          LLM__HTTP_CLIENT__API_URL: https://openrouter.ai/api/v1
+          LLM__HTTP_CLIENT__API_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
+          VCS__PROVIDER: GITHUB
+          VCS__PIPELINE__OWNER: ${{ github.repository_owner }}
+          VCS__PIPELINE__REPO: ${{ github.event.repository.name }}
+          VCS__PIPELINE__PULL_NUMBER: ${{ github.event.pull_request.number }}
+          VCS__HTTP_CLIENT__API_URL: https://api.github.com
+          VCS__HTTP_CLIENT__API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW__MODE: FULL_FILE_DIFF
+          REVIEW__IGNORE_CHANGES: '["*.lock", "data/*", "artifacts/*", "notebooks/archive/*", "dist/*", "build/*"]'
+          REVIEW__MAX_INLINE_COMMENTS: "5"
+          REVIEW__MAX_CONTEXT_COMMENTS: "10"
+          REVIEW__INLINE_COMMENT_FALLBACK: "true"
+          LOGGER__LEVEL: INFO
