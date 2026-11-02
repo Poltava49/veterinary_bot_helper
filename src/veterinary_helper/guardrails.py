@@ -7,7 +7,12 @@ an independent veterinary evaluation before public clinical use.
 import re
 from dataclasses import dataclass
 
-from veterinary_helper.dialogue import active_history, decoded_user_turns, starts_new_patient
+from veterinary_helper.dialogue import (
+    active_history,
+    decoded_user_turns,
+    is_help_followup,
+    starts_new_patient,
+)
 
 OUT_OF_DOMAIN = (
     "Я помогаю с вопросами здоровья, профилактики и ухода за животными, "
@@ -16,6 +21,10 @@ OUT_OF_DOMAIN = (
 AMBIGUOUS = (
     "Уточните, пожалуйста, о каком животном идёт речь и что вас беспокоит. "
     "Укажите вид, возраст, симптомы и когда они появились."
+)
+CONTEXT_AMBIGUOUS = (
+    "Уточните, что вы хотите узнать о текущем животном или какие появились изменения. "
+    "Ранее сообщённые сведения повторять не нужно."
 )
 URGENT = (
     "В описании есть признаки возможной неотложной ситуации у животного. "
@@ -29,7 +38,7 @@ PRESCRIPTION = (
 )
 UNSAFE_RESPONSE = (
     "Не удалось подготовить ответ, прошедший проверки. "
-    "Уточните вид животного и вопрос; лечение и результаты обследований обсудите с ветеринаром."
+    "Уточните вопрос; лечение и результаты обследований обсудите с ветеринаром."
 )
 
 
@@ -155,13 +164,17 @@ class VeterinaryGuardrails:
         )
         followup = len(text) <= 500 and bool(_FOLLOWUP.search(text.strip()))
         detail = bool(_PATIENT_DETAIL.search(text.strip()))
-        related = animal and health or prior_animal and (health or followup or detail)
-        if related and _PRESCRIPTION.search(combined):
+        help_followup = is_help_followup(text)
+        related = (
+            animal and health or prior_animal and (health or followup or detail or help_followup)
+        )
+        if (related or prior_animal) and _PRESCRIPTION.search(combined):
             return GuardDecision("restricted", PRESCRIPTION)
         if related:
             return GuardDecision("in_domain")
-        if animal or health or followup or detail or document:
-            return GuardDecision("ambiguous", AMBIGUOUS)
+        if animal or health or followup or detail or help_followup or document:
+            response = CONTEXT_AMBIGUOUS if prior_animal else AMBIGUOUS
+            return GuardDecision("ambiguous", response)
         return GuardDecision("out_of_domain", OUT_OF_DOMAIN)
 
     def check_response(self, response: str, *, source: str | None = None) -> bool:

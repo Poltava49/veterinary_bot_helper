@@ -631,3 +631,44 @@ def test_urgent_new_patient_clears_old_document_and_invalidates_inflight_reply(
             await app.close()
 
     asyncio.run(scenario())
+
+
+def test_help_question_after_symptoms_reaches_model_without_restarting_dialogue() -> None:
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.messages: list[list[dict[str, str]]] = []
+
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            self.messages.append(messages)
+            return "Обсудите состояние животного с ветеринарным врачом."
+
+    async def scenario() -> None:
+        generator = Recorder()
+        app = ConversationService(
+            ConversationPipeline(generator, "Ветеринарный помощник"),
+            None,
+            rate_limit_seconds=0,
+        )
+        turns = [
+            "Кот, 8 лет. Громко кричит при мочеиспускании",
+            "Повторяется. Запах мочи резкий. Впервые",
+            "Чем сейчас коту помочь",
+        ]
+        try:
+            for index, turn in enumerate(turns, 1):
+                reply = await app.text(1, 1, turn)
+                assert len(generator.messages) == index
+                assert reply.text == "Обсудите состояние животного с ветеринарным врачом."
+            current = generator.messages[-1][-1]["content"]
+            assert all(turn in current for turn in turns)
+            await app.text(1, 1, "Чем сейчас собаке помочь?")
+            assert len(generator.messages) == len(turns)
+            assert app._sessions[(1, 1)].history == []
+            await app.text(1, 1, "Что делать?")
+            assert len(generator.messages) == len(turns)
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())

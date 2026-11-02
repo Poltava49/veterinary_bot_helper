@@ -113,6 +113,89 @@ _NEW_PATIENT = re.compile(
 )
 
 
+# Full-message grammar for short requests about the current patient's next steps.
+# Recipients share the species vocabulary with boundary detection; arbitrary text
+# after "help" is deliberately not accepted as a conversational follow-up.
+_HELP_RECIPIENT = (
+    r"(?:(?:для|с)\s+)?"
+    r"(?:(?:мо(?:й|я|е|ё|ю|его|ей|ему|им)|наш\w*|друг\w*|нов\w*|втор\w*)\s+)?"
+    r"(?:" + "|".join(_SPECIES.values()) + r"|животн\w*|питом\w*|"
+    r"ему|ей|им|него|не[её]|его|е[её])"
+)
+_HELP_MODIFIERS = r"(?:(?:сейчас|теперь|пока|можно|же|я могу|мы можем)\s+){0,3}"
+_HELP_SUFFIX = (
+    r"(?:\s+(?:сейчас|теперь|дальше|дома|в домашних условиях|"
+    r"до (?:осмотра|врача|ветеринара)|"
+    r"до (?:поездки|визита|обращения) (?:в (?:ветеринарную )?клинику|к (?:ветеринару|врачу))|"
+    r"пока (?:едем|еду) в (?:ветеринарную )?клинику)){0,2}"
+)
+_HELP_PREFIX = r"(?:а\s+)?(?:(?:пожалуйста|подскажи(?:те)?|скажи(?:те)?)[,\s]+){0,2}"
+_HELP_PATTERNS = [
+    re.compile(_HELP_PREFIX + body + _HELP_SUFFIX, re.IGNORECASE)
+    for body in (
+        r"(?:как|чем)\s+"
+        + _HELP_MODIFIERS
+        + r"(?:(?P<before>"
+        + _HELP_RECIPIENT
+        + r")\s+)?"
+        + _HELP_MODIFIERS
+        + r"помочь(?:\s+(?P<after>"
+        + _HELP_RECIPIENT
+        + r"))?",
+        r"что\s+(?:(?:мне|нам)\s+)?"
+        + _HELP_MODIFIERS
+        + r"(?:делать|сделать|предпринять|посоветуете|посоветуешь|порекомендуете|дальше)"
+        + r"(?:\s+(?P<after>"
+        + _HELP_RECIPIENT
+        + r"))?",
+        r"как\s+" + _HELP_MODIFIERS + r"(?:быть|поступить)",
+        r"(?:как|чем)\s+"
+        + _HELP_MODIFIERS
+        + r"(?:облегчить|улучшить)\s+(?:(?P<before>"
+        + _HELP_RECIPIENT
+        + r")\s+)?"
+        + r"(?:состояние|самочувствие)(?:\s+(?P<after>"
+        + _HELP_RECIPIENT
+        + r"))?",
+    )
+]
+
+
+def _help_followup_match(text: str) -> re.Match[str] | None:
+    text = re.sub(r"[.!?]+\s*$", "", " ".join(text.split()))
+    if not text or len(text) > 200:
+        return None
+    for pattern in _HELP_PATTERNS:
+        if (match := pattern.fullmatch(text)) and sum(
+            value is not None for value in match.groupdict().values()
+        ) <= 1:
+            return match
+    return None
+
+
+def is_help_followup(text: str) -> bool:
+    """Recognize a bounded next-step question, without authorizing its context."""
+    return _help_followup_match(text) is not None
+
+
+def _help_recipient(text: str) -> str | None:
+    match = _help_followup_match(text)
+    if match is None:
+        return None
+    recipients = [value for value in match.groupdict().values() if value is not None]
+    # Two recipients could name different patients; retain no guessed identity.
+    return recipients[0] if len(recipients) == 1 else None
+
+
+def _patient_statement(text: str) -> str:
+    recipient = _help_recipient(text)
+    if recipient is None and "?" in text:
+        # Boundary detection may read an initial help question followed by facts.
+        # This never authorizes that compound message as a bounded follow-up.
+        recipient = _help_recipient(text.split("?", 1)[0])
+    return re.sub(r"^(?:для|с)\s+", "", recipient, flags=re.IGNORECASE) if recipient else text
+
+
 def _patient_species(text: str) -> str | None:
     match = _PATIENT_START.search(text)
     if match is None:
@@ -132,12 +215,13 @@ def starts_new_patient(text: str, previous_texts: list[str]) -> bool:
     This cannot identify individual animals generally. A same-species change must
     be explicit ("другая кошка") or use the interface's new-dialogue action.
     """
-    if _NEW_PATIENT.search(text):
+    patient_text = _patient_statement(text)
+    if _NEW_PATIENT.search(patient_text):
         return True
-    species = _patient_species(text)
+    species = _patient_species(patient_text)
     previous_species = None
     for item in previous_texts:
-        kind = _patient_species(item)
+        kind = _patient_species(_patient_statement(item))
         if kind is not None and previous_species not in _GENERIC_KINDS.get(kind, set()):
             previous_species = kind
     if species is None or previous_species is None or species == previous_species:
