@@ -17,6 +17,13 @@ if TYPE_CHECKING:
     from aiogram.types import CallbackQuery, Message, TelegramObject
     from typing_extensions import Buffer
 
+ASK_BUTTON = "💬 Задать вопрос"
+DOCUMENT_BUTTON = "📄 Загрузить документ"
+END_BUTTON = "🏁 Завершить диалог"
+RESET_BUTTON = "✨ Новый диалог"
+HELP_BUTTON = "❓ Помощь"
+CONFIRM_BUTTON = "✅ Текст верный"
+
 WELCOME = (
     "Здравствуйте! Я ветеринарный помощник. Помогаю разобраться в вопросах здоровья "
     "и ухода за животными и понять текст ветеринарных документов.\n\n"
@@ -108,9 +115,15 @@ def build_dispatcher(
     dispatcher.shutdown.register(activities.close)
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="Задать вопрос"), KeyboardButton(text="Загрузить документ")],
-            [KeyboardButton(text="Завершить диалог"), KeyboardButton(text="Новый диалог")],
-            [KeyboardButton(text="Помощь")],
+            [
+                KeyboardButton(text=ASK_BUTTON, style="primary"),
+                KeyboardButton(text=DOCUMENT_BUTTON, style="primary"),
+            ],
+            [
+                KeyboardButton(text=END_BUTTON, style="danger"),
+                KeyboardButton(text=RESET_BUTTON, style="success"),
+            ],
+            [KeyboardButton(text=HELP_BUTTON)],
         ],
         resize_keyboard=True,
         input_field_placeholder="Вопрос о животном или фото документа",
@@ -142,7 +155,9 @@ def build_dispatcher(
                     inline_keyboard=[
                         [
                             InlineKeyboardButton(
-                                text="Текст верный", callback_data=f"ocr:{reply.confirmation_token}"
+                                text=CONFIRM_BUTTON,
+                                style="success",
+                                callback_data=f"ocr:{reply.confirmation_token}",
                             ),
                         ]
                     ]
@@ -201,7 +216,7 @@ def build_dispatcher(
             )
 
     @router.message(Command("help"))
-    @router.message(F.text == "Помощь")
+    @router.message(F.text.in_({"Помощь", HELP_BUTTON}))
     async def help_message(message: Message) -> None:
         if await allowed(message):
             await send(
@@ -229,7 +244,7 @@ def build_dispatcher(
             )
 
     @router.message(Command("reset"))
-    @router.message(F.text == "Новый диалог")
+    @router.message(F.text.in_({"Новый диалог", RESET_BUTTON}))
     async def reset(message: Message) -> None:
         if await allowed(message) and message.from_user:
             reply = service.reset(message.chat.id, message.from_user.id)
@@ -237,7 +252,7 @@ def build_dispatcher(
             await send(message, reply)
 
     @router.message(Command("end"))
-    @router.message(F.text == "Завершить диалог")
+    @router.message(F.text.in_({"Завершить диалог", END_BUTTON}))
     async def end(message: Message) -> None:
         if await allowed(message) and message.from_user:
             reply = service.end(message.chat.id, message.from_user.id)
@@ -251,7 +266,7 @@ def build_dispatcher(
             await activities.stop((message.chat.id, message.from_user.id))
             await send(message, reply)
 
-    @router.message(F.text == "Задать вопрос")
+    @router.message(F.text.in_({"Задать вопрос", ASK_BUTTON}))
     async def ask(message: Message) -> None:
         if await allowed(message) and message.from_user:
             service.cancel(message.chat.id, message.from_user.id)
@@ -263,7 +278,7 @@ def build_dispatcher(
                 ),
             )
 
-    @router.message(F.text == "Загрузить документ")
+    @router.message(F.text.in_({"Загрузить документ", DOCUMENT_BUTTON}))
     async def document_help(message: Message) -> None:
         if await allowed(message):
             await send(message, ServiceReply(DOCUMENT_HELP))
