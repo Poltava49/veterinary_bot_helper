@@ -48,6 +48,7 @@ class OCR(Protocol):
 class ServiceReply:
     text: str
     confirmation_token: str | None = None
+    route: str | None = None
 
 
 @dataclass
@@ -279,7 +280,7 @@ class ConversationService:
                 session.history = history
                 session.busy = False
             session.pending = None
-            return ServiceReply(preflight.text)
+            return ServiceReply(preflight.text, route=preflight.route)
         rejected = self._admit(session)
         if rejected:
             return rejected
@@ -372,7 +373,7 @@ class ConversationService:
         session.history = active_history(session.history, text, document)
         preflight = self._preflight(session, text, document=document)
         if preflight is not None:
-            return ServiceReply(preflight.text)
+            return ServiceReply(preflight.text, route=preflight.route)
         revision = session.revision
         history = [dict(message) for message in session.history]
         try:
@@ -403,7 +404,7 @@ class ConversationService:
                 > self.max_history_chars
             ):
                 del session.history[:2]
-        return ServiceReply(result.text)
+        return ServiceReply(result.text, route=result.route)
 
     async def close(self) -> None:
         self._closed = True

@@ -1,6 +1,7 @@
 """Real aiogram routing with an in-memory Telegram session; no API traffic."""
 
 import asyncio
+import threading
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, GetFile, SendMessage, SetMyCommands
+from aiogram.methods import AnswerCallbackQuery, GetFile, SendChatAction, SendMessage, SetMyCommands
 from aiogram.types import File, Message, Update
 
 from veterinary_helper.bot import LimitedBuffer, build_dispatcher, split_message
@@ -42,13 +43,23 @@ class Session(BaseSession):
         self.downloads = 0
         self.payload = b"image"
         self.failed_download = False
+        self.actions: list[SendChatAction] = []
+        self.events: list[str] = []
+        self.failed_action = False
 
     async def close(self) -> None:
         pass
 
     async def make_request(self, bot: Bot, method: Any, timeout: Any = None) -> Any:
+        if isinstance(method, SendChatAction):
+            self.actions.append(method)
+            self.events.append("typing")
+            if self.failed_action:
+                raise RuntimeError("SECRET-action-token-and-private-document")
+            return True
         if isinstance(method, SendMessage):
             self.sent.append(method)
+            self.events.append("answer")
             return Message.model_validate(
                 {
                     "message_id": len(self.sent),
@@ -354,5 +365,284 @@ def test_polling_registers_commands_and_closes_on_failure(monkeypatch: pytest.Mo
         with pytest.raises(RuntimeError, match="polling failed"):
             await module.run_bot("unused", app)
         assert app._closed
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def fast_typing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from veterinary_helper.activity import TypingActivities
+
+    monkeypatch.setattr(
+        "veterinary_helper.bot.TypingActivities",
+        lambda: TypingActivities(interval=0.005, request_timeout=0.01),
+    )
+
+
+class BlockingPipeline(Pipeline):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def reply(
+        self, text: str, *, history: Any = None, document: str | None = None
+    ) -> PipelineResult:
+        self.started.set()
+        assert self.release.wait(2), "Test worker was not released"
+        return super().reply(text, history=history, document=document)
+
+
+class BlockingOCR(OCR):
+    def __init__(self) -> None:
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def extract(self, image: Path) -> OCRResult:
+        self.started.set()
+        assert self.release.wait(2), "Test OCR worker was not released"
+        return super().extract(image)
+
+
+async def wait_for_actions(session: Session, minimum: int) -> None:
+    async def wait() -> None:
+        while len(session.actions) < minimum:
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(wait(), 1)
+
+
+async def generation_update(app: ConversationService, kind: str) -> Update:
+    if kind == "confirm":
+        preview = await app.image(7, 7, b"image", caption="Объясни анализ кошки")
+        assert preview.confirmation_token
+        return callback(1, preview.confirmation_token)
+    if kind == "image":
+        return update(
+            1,
+            photo=[{"file_id": "p", "file_unique_id": "p", "width": 10, "height": 10}],
+        )
+    return update(1, text="У кошки вопрос")
+
+
+@pytest.mark.parametrize("kind", ["text", "confirm", "image"])
+def test_typing_precedes_reply_refreshes_and_stops(
+    fast_typing: None,
+    kind: str,
+) -> None:
+    async def scenario() -> None:
+        pipeline, ocr, session = BlockingPipeline(), BlockingOCR(), Session()
+        app = ConversationService(pipeline, ocr if kind == "image" else OCR(), rate_limit_seconds=0)
+        worker = ocr if kind == "image" else pipeline
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            request = await generation_update(app, kind)
+            task = asyncio.create_task(dispatcher.feed_update(bot, request))
+            await wait_for_actions(session, 3)
+            assert worker.started.is_set()
+            assert not session.sent
+            assert all(
+                action.action == "typing" and action.chat_id == 7 for action in session.actions
+            )
+            worker.release.set()
+            await task
+            assert session.events[0] == "typing"
+            assert session.events[-1] == "answer"
+            count = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == count
+        finally:
+            pipeline.release.set()
+            ocr.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["text", "confirm"])
+@pytest.mark.parametrize("command", ["/cancel", "/reset", "Новый диалог", "Задать вопрос"])
+def test_cancel_commands_stop_typing_before_worker_finishes(
+    fast_typing: None,
+    kind: str,
+    command: str,
+) -> None:
+    async def scenario() -> None:
+        pipeline, session = BlockingPipeline(), Session()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            request = await generation_update(app, kind)
+            pending = asyncio.create_task(dispatcher.feed_update(bot, request))
+            await wait_for_actions(session, 2)
+            await dispatcher.feed_update(bot, update(2, text=command))
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+            assert not pending.done()
+            pipeline.release.set()
+            await pending
+        finally:
+            pipeline.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_busy_reply_does_not_stop_existing_typing(fast_typing: None) -> None:
+    from veterinary_helper.conversation import BUSY
+
+    async def scenario() -> None:
+        pipeline, session = BlockingPipeline(), Session()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="У кошки вопрос"))
+            )
+            await wait_for_actions(session, 2)
+            await dispatcher.feed_update(bot, update(2, text="У кошки ещё вопрос"))
+            assert session.sent[-1].text == BUSY
+            count = len(session.actions)
+            await wait_for_actions(session, count + 2)
+            assert not pending.done()
+            pipeline.release.set()
+            await pending
+        finally:
+            pipeline.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_urgent_reply_stops_old_typing_before_worker_finishes(fast_typing: None) -> None:
+    from veterinary_helper.guardrails import URGENT
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    class Generator:
+        def __init__(self) -> None:
+            self.started, self.release = threading.Event(), threading.Event()
+
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            self.started.set()
+            assert self.release.wait(2), "Test generator was not released"
+            return "Обсудите состояние животного с ветеринарным врачом."
+
+    async def scenario() -> None:
+        generator, session = Generator(), Session()
+        app = ConversationService(
+            ConversationPipeline(generator, "Ветеринарный помощник"),
+            OCR(),
+            rate_limit_seconds=0,
+        )
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="Кот, 8 лет. Зуд"))
+            )
+            await wait_for_actions(session, 2)
+            assert generator.started.is_set()
+            await dispatcher.feed_update(bot, update(2, text="Кот не может дышать"))
+            assert session.sent[-1].text == URGENT
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+            assert not pending.done()
+            generator.release.set()
+            await pending
+        finally:
+            generator.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_typing_api_error_does_not_block_answer_or_log_secrets(
+    fast_typing: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario() -> None:
+        pipeline, session = BlockingPipeline(), Session()
+        session.failed_action = True
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="У кошки вопрос"))
+            )
+            await wait_for_actions(session, 1)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == 1
+            assert not session.sent
+            pipeline.release.set()
+            await pending
+            assert session.sent[-1].text == "Ответ <без HTML> на русском"
+            assert "SECRET" not in caplog.text
+            assert "private-document" not in caplog.text
+        finally:
+            pipeline.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_service_timeout_stops_typing_while_worker_remains_blocked(fast_typing: None) -> None:
+    from veterinary_helper.conversation import TIMEOUT
+
+    async def scenario() -> None:
+        pipeline, session = BlockingPipeline(), Session()
+        app = ConversationService(
+            pipeline, OCR(), rate_limit_seconds=0, request_timeout_seconds=0.03
+        )
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="У кошки вопрос"))
+            )
+            await wait_for_actions(session, 2)
+            await asyncio.wait_for(pending, 0.5)
+            assert session.sent[-1].text == TIMEOUT
+            assert pipeline.started.is_set() and not pipeline.release.is_set()
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+        finally:
+            pipeline.release.set()
+            await app.close()
+            await bot.session.close()
+
+    asyncio.run(scenario())
+
+
+def test_dispatcher_shutdown_stops_typing_before_worker_release(fast_typing: None) -> None:
+    async def scenario() -> None:
+        pipeline, session = BlockingPipeline(), Session()
+        app = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
+        bot = Bot("12345:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk", session=session)
+        dispatcher = build_dispatcher(app)
+        try:
+            pending = asyncio.create_task(
+                dispatcher.feed_update(bot, update(1, text="У кошки вопрос"))
+            )
+            await wait_for_actions(session, 2)
+            await dispatcher.emit_shutdown(bot=bot)
+            stopped = len(session.actions)
+            await asyncio.sleep(0.02)
+            assert len(session.actions) == stopped
+            assert not pending.done()
+            pipeline.release.set()
+            await pending
+        finally:
+            pipeline.release.set()
+            await app.close()
+            await bot.session.close()
 
     asyncio.run(scenario())

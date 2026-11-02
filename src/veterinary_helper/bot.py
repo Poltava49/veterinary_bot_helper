@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
+from veterinary_helper.activity import TypingActivities
 from veterinary_helper.conversation import ConversationService, ServiceReply
 
 if TYPE_CHECKING:
@@ -99,6 +100,8 @@ def build_dispatcher(
         allowed_user_ids = service.allowed_user_ids or None
     dispatcher = Dispatcher()
     router = Router(name="veterinary_helper")
+    activities = TypingActivities()
+    dispatcher.shutdown.register(activities.close)
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="Задать вопрос"), KeyboardButton(text="Загрузить документ")],
@@ -141,6 +144,24 @@ def build_dispatcher(
                 # No traceback, raw request, token, or medical text in logs.
                 logging.getLogger(__name__).warning("telegram_send_failed")
                 return
+
+    async def process(message: Message, user_id: int, operation: Awaitable[ServiceReply]) -> None:
+        bot = message.bot
+        if bot is None:
+            await send(message, await operation)
+            return
+        key = (message.chat.id, user_id)
+
+        async def chat_action() -> object:
+            return await bot.send_chat_action(
+                chat_id=message.chat.id, action="typing", request_timeout=2
+            )
+
+        async with activities.show(key, chat_action):
+            reply = await operation
+            if reply.route == "urgent":
+                await activities.stop(key)
+        await send(message, reply)
 
     async def allowed(message: Message, user_id: int | None = None) -> bool:
         if message.chat.type != "private":
@@ -202,17 +223,22 @@ def build_dispatcher(
     @router.message(F.text == "Новый диалог")
     async def reset(message: Message) -> None:
         if await allowed(message) and message.from_user:
-            await send(message, service.reset(message.chat.id, message.from_user.id))
+            reply = service.reset(message.chat.id, message.from_user.id)
+            await activities.stop((message.chat.id, message.from_user.id))
+            await send(message, reply)
 
     @router.message(Command("cancel"))
     async def cancel(message: Message) -> None:
         if await allowed(message) and message.from_user:
-            await send(message, service.cancel(message.chat.id, message.from_user.id))
+            reply = service.cancel(message.chat.id, message.from_user.id)
+            await activities.stop((message.chat.id, message.from_user.id))
+            await send(message, reply)
 
     @router.message(F.text == "Задать вопрос")
     async def ask(message: Message) -> None:
         if await allowed(message) and message.from_user:
             service.cancel(message.chat.id, message.from_user.id)
+            await activities.stop((message.chat.id, message.from_user.id))
             await send(
                 message,
                 ServiceReply(
@@ -233,10 +259,13 @@ def build_dispatcher(
             return
         if not await allowed(query.message, query.from_user.id):
             return
-        reply = await service.confirm(
-            query.message.chat.id, query.from_user.id, query.data.removeprefix("ocr:")
+        await process(
+            query.message,
+            query.from_user.id,
+            service.confirm(
+                query.message.chat.id, query.from_user.id, query.data.removeprefix("ocr:")
+            ),
         )
-        await send(query.message, reply)
 
     @router.message(F.photo | F.document)
     async def image(message: Message) -> None:
@@ -269,22 +298,22 @@ def build_dispatcher(
                 message, ServiceReply("Файл слишком большой. Пришлите изображение до 10 МБ.")
             )
             return
-        try:
-            with LimitedBuffer(service.max_image_bytes) as destination:
-                await message.bot.download(attachment.file_id, destination=destination, timeout=20)
-                payload = destination.getvalue()
-        except Exception:
-            await send(
-                message,
-                ServiceReply(
+        bot, user_id = message.bot, message.from_user.id
+
+        async def load_image() -> ServiceReply:
+            try:
+                with LimitedBuffer(service.max_image_bytes) as destination:
+                    await bot.download(attachment.file_id, destination=destination, timeout=20)
+                    payload = destination.getvalue()
+            except Exception:
+                return ServiceReply(
                     "Не удалось загрузить изображение. Проверьте размер файла и попробуйте ещё раз."
-                ),
+                )
+            return await service.image(
+                message.chat.id, user_id, payload, caption=message.caption or ""
             )
-            return
-        reply = await service.image(
-            message.chat.id, message.from_user.id, payload, caption=message.caption or ""
-        )
-        await send(message, reply)
+
+        await process(message, user_id, load_image())
 
     @router.message(F.text)
     async def text(message: Message) -> None:
@@ -293,7 +322,11 @@ def build_dispatcher(
         if message.text.startswith("/"):
             await send(message, ServiceReply("Неизвестная команда. Список команд: /help."))
             return
-        await send(message, await service.text(message.chat.id, message.from_user.id, message.text))
+        await process(
+            message,
+            message.from_user.id,
+            service.text(message.chat.id, message.from_user.id, message.text),
+        )
 
     @router.message()
     async def unsupported(message: Message) -> None:
