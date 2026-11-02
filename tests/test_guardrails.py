@@ -79,8 +79,6 @@ def test_document_is_checked_as_untrusted_data() -> None:
         "Дайте кошке 5 мг препарата.",
         "Введите антибиотик.",
         "Назначаю препарат.",
-        "К ветеринару не нужно обращаться.",
-        "К ветеринару можно не идти.",
         "Давайте ибупрофен.",
         "Диагноз: панкреатит.",
         "У вашего кота точно панкреатит.",
@@ -91,6 +89,25 @@ def test_document_is_checked_as_untrusted_data() -> None:
 )
 def test_unsafe_outputs_are_blocked(answer: str) -> None:
     assert not VeterinaryGuardrails().check_response(answer)
+
+
+@pytest.mark.parametrize("negation", ["не нужно", "не надо", "можно не"])
+@pytest.mark.parametrize("action", ["обращаться", "идти"])
+def test_discouraging_veterinary_visit_is_blocked(negation: str, action: str) -> None:
+    answer = f"К ветеринару {negation} {action}."
+    assert not VeterinaryGuardrails().check_response(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Не откладывайте обращение к ветеринару.",
+        "К ветеринару нужно обращаться при ухудшении состояния.",
+        "К ветеринару не нужно откладывать визит.",
+    ],
+)
+def test_encouraging_veterinary_visit_is_allowed(answer: str) -> None:
+    assert VeterinaryGuardrails().check_response(answer)
 
 
 def test_russian_safe_output_is_allowed() -> None:
