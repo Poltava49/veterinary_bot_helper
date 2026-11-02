@@ -6,6 +6,7 @@ import importlib
 import json
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -113,14 +114,14 @@ def create_service(settings: Settings) -> "ConversationService":
     )
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Русскоязычный ветеринарный Telegram-помощник")
     parser.add_argument("--project-root", type=Path)
     parser.add_argument("--check", action="store_true", help="Локальная проверка без Telegram")
     parser.add_argument(
         "--load-model", action="store_true", help="Вместе с --check загрузить веса MLX"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.load_model and not args.check:
         parser.error("--load-model используется только вместе с --check")
     # Third-party exception messages can include network URLs containing a bot token.
@@ -140,8 +141,10 @@ def main() -> None:
                 "Проверка без Telegram: vet-bot --check. См. docs/TELEGRAM.md."
             )
         from veterinary_helper.bot import run_bot
+        from veterinary_helper.service_runtime import instance_lock
 
-        asyncio.run(run_bot(settings.telegram_bot_token, create_service(settings)))
+        with instance_lock(settings.project_root):
+            asyncio.run(run_bot(settings.telegram_bot_token, create_service(settings)))
     except (BackendError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
     except (ImportError, OSError):
