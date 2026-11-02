@@ -5,6 +5,7 @@ import json
 import pytest
 
 from veterinary_helper.guardrails import GuardDecision, VeterinaryGuardrails
+from veterinary_helper.llm import BackendError
 from veterinary_helper.pipeline import ConversationPipeline, bounded_history, encode_history_input
 
 
@@ -54,6 +55,40 @@ def test_backend_errors_are_safe_and_not_stored() -> None:
     result = ConversationPipeline(BrokenGenerator(), "Prompt").reply("У кошки зуд")
     assert result.route == "unavailable" and not result.remember
     assert "secret" not in result.text and "document" not in result.text
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("token_limit", "слишком длинным"),
+        ("generation_timeout", "не успела"),
+        ("context_limit", "новый диалог"),
+        ("incomplete_response", "не удалось получить ответ"),
+        ("unavailable", "не удалось получить ответ"),
+        ("private-secret-code", "не удалось получить ответ"),
+    ],
+)
+def test_coded_backend_errors_use_static_messages_and_safe_logs(
+    caplog: pytest.LogCaptureFixture, code: str, expected: str
+) -> None:
+    class FailedGenerator:
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            raise BackendError("super-secret-token private document content", code=code)
+
+    result = ConversationPipeline(FailedGenerator(), "Prompt").reply("У кошки зуд")
+    assert result.route == "unavailable" and not result.remember
+    assert expected in result.text
+    assert "code=" in caplog.text
+    assert "secret" not in result.text + caplog.text
+    assert "document content" not in result.text + caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_unexpected_backend_exception_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    ConversationPipeline(BrokenGenerator(), "Prompt").reply("У кошки зуд")
+    assert "code=unavailable" in caplog.text
+    assert "secret" not in caplog.text and "document" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 @pytest.mark.parametrize("answer", ["Назначаю 10 мг лекарства", "", "x" * 121])
