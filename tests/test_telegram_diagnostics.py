@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -164,7 +165,20 @@ def test_actual_aiogram_poll_retry_keeps_failure_in_diagnostics(
 def test_dispatcher_diagnoses_application_boundaries_without_request_data(
     tmp_path: Path, failure: str
 ) -> None:
+    class AwaitTypingPipeline(Pipeline):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = threading.Event()
+
+        def reply(self, text: str, *, history: Any = None, document: str | None = None) -> Any:
+            assert self.release.wait(10), "Typing handshake did not release the pipeline"
+            return super().reply(text, history=history, document=document)
+
     class FailedSession(Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.typing_attempted = asyncio.Event()
+
         async def make_request(self, bot: Bot, method: Any, timeout: Any = None) -> Any:
             from aiogram.methods import SendChatAction
 
@@ -175,15 +189,18 @@ def test_dispatcher_diagnoses_application_boundaries_without_request_data(
             if failure == "send_timeout" and isinstance(method, SendMessage):
                 raise TimeoutError(PRIVATE)
             if failure == "typing" and isinstance(method, SendChatAction):
+                self.typing_attempted.set()
                 raise TelegramNetworkError(method, PRIVATE)
             return await super().make_request(bot, method, timeout)
 
     async def scenario() -> None:
         session = FailedSession()
         session.failed_download = failure == "download"
-        service = ConversationService(Pipeline(), OCR(), rate_limit_seconds=0)
+        pipeline = AwaitTypingPipeline() if failure == "typing" else Pipeline()
+        service = ConversationService(pipeline, OCR(), rate_limit_seconds=0)
         bot = Bot(TOKEN, session=session)
         dispatcher = build_dispatcher(service)
+        pending: asyncio.Task[Any] | None = None
         try:
             if failure == "download":
                 message = update(
@@ -193,8 +210,20 @@ def test_dispatcher_diagnoses_application_boundaries_without_request_data(
                 )
             else:
                 message = update(1, text=PRIVATE)
-            await dispatcher.feed_update(bot, message)
+            if isinstance(pipeline, AwaitTypingPipeline):
+                # The failure must actually occur before a fast answer cancels
+                # typing. Thread/Event handshakes avoid scheduler assumptions.
+                pending = asyncio.create_task(dispatcher.feed_update(bot, message))
+                await asyncio.wait_for(session.typing_attempted.wait(), timeout=5)
+                pipeline.release.set()
+                await pending
+            else:
+                await dispatcher.feed_update(bot, message)
         finally:
+            if isinstance(pipeline, AwaitTypingPipeline):
+                pipeline.release.set()
+            if pending is not None:
+                await pending
             await service.close()
             await session.close()
 
