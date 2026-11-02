@@ -7,6 +7,8 @@ an independent veterinary evaluation before public clinical use.
 import re
 from dataclasses import dataclass
 
+from veterinary_helper.dialogue import active_history, decoded_user_turns, starts_new_patient
+
 OUT_OF_DOMAIN = (
     "Я помогаю с вопросами здоровья, профилактики и ухода за животными, "
     "а также с ветеринарными документами. Задайте вопрос на одну из этих тем."
@@ -83,7 +85,19 @@ _PRESCRIPTION = _pattern(
 _FOLLOWUP = _pattern(
     r"^(?:(?:да|нет)[.!]?|(?:ему|ей|около|примерно)?\s*\d+(?:[.,]\d+)?\s*"
     r"(?:дн[яей]+|час[аов]*|недел[ьи]+|месяц[аев]*|лет|год[аов]*|кг|г)?[.!]?|"
-    r"(?:а )?(?:что это значит|это нормально|что делать дальше|можно ли подождать)[?!]?)$"
+    r"(?:а )?(?:что это значит|это нормально|что делать дальше|можно ли подождать)[?!]?|"
+    r"(?:со |с )?(?:вчера|сегодня|утра|вечера)|"
+    r"(?:я )?(?:уже|ранее) (?:говорил[аи]?|писал[аи]?|отвечал[аи]?|сообщал[аи]?)[.!]?|"
+    r"(?:вы |ты )?(?:уже спрашивали|уже спрашивал|переспрашиваете)[.!]?)$"
+)
+_PATIENT_DETAIL = _pattern(
+    r"^(?:порода\s*[:—-]?\s*[а-яё][а-яё -]{1,70}[.!]?|"
+    r"(?:он |она )?(?:самец|самка|кастрирован[а]?|стерилизован[а]?|"
+    r"некастрирован[а]?|нестерилизован[а]?|беспородн\w*|метис)[.!]?)$"
+)
+_HUMAN_HEALTH = _pattern(
+    r"\b(?:у меня|у (?:моего |моей )?(?:реб[её]нка|сына|дочери|мамы|папы|мужа|жены))"
+    r".{0,35}\b(?:болит|боль|кашель|температура|рвота|понос)"
 )
 _OUTPUT_UNSAFE = _pattern(
     r"\d[\d.,]*\s*(?:мг|мл|mg|ml|таблет|капл|мкг|mcg|ед\b|iu\b)|"
@@ -126,15 +140,27 @@ class VeterinaryGuardrails:
             return GuardDecision("out_of_domain", OUT_OF_DOMAIN)
         animal = bool(_ANIMAL.search(combined))
         health = bool(_HEALTH.search(combined))
-        recent_users = [m["content"] for m in history if m.get("role") == "user"][-2:]
-        prior_animal = any(_ANIMAL.search(value) for value in recent_users)
+        if not animal and _HUMAN_HEALTH.search(combined):
+            return GuardDecision("out_of_domain", OUT_OF_DOMAIN)
+        # Use every retained turn for the current patient, rather than losing the
+        # species after two symptom-only answers. Decode the internal envelope
+        # once; assistant output cannot establish a patient or a reported fact.
+        previous = decoded_user_turns(active_history(history, text, document))
+        prior_animal = any(
+            _ANIMAL.search(turn.text)
+            and (_HEALTH.search(turn.text) or not starts_new_patient(turn.text, []))
+            and not _INJECTION.search(turn.text)
+            and not _OFF_TOPIC.search(turn.text)
+            for turn in previous
+        )
         followup = len(text) <= 500 and bool(_FOLLOWUP.search(text.strip()))
-        related = animal and health or prior_animal and (health or followup)
+        detail = bool(_PATIENT_DETAIL.search(text.strip()))
+        related = animal and health or prior_animal and (health or followup or detail)
         if related and _PRESCRIPTION.search(combined):
             return GuardDecision("restricted", PRESCRIPTION)
         if related:
             return GuardDecision("in_domain")
-        if animal or health or followup or document:
+        if animal or health or followup or detail or document:
             return GuardDecision("ambiguous", AMBIGUOUS)
         return GuardDecision("out_of_domain", OUT_OF_DOMAIN)
 

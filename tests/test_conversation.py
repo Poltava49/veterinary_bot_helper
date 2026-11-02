@@ -478,3 +478,156 @@ def test_completed_worker_releases_before_deferred_callbacks(
             await app.close()
 
     asyncio.run(scenario())
+
+
+def test_real_pipeline_keeps_patient_facts_across_short_followups() -> None:
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.messages: list[list[dict[str, str]]] = []
+
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            self.messages.append(messages)
+            return "Обратитесь в ветеринарную клинику для осмотра животного."
+
+    async def scenario() -> None:
+        generator = Recorder()
+        app = ConversationService(
+            ConversationPipeline(generator, "Ветеринарный помощник"),
+            None,
+            rate_limit_seconds=0,
+        )
+        turns = [
+            "Кот, 8 лет. Громко кричит при мочеиспускании",
+            "Частое мочеиспускание. Порода шотландская вислоухая",
+            "Запах мочи резкий",
+            "Уже говорил про частое мочеиспускание",
+            "Рвоты нет",
+        ]
+        try:
+            for index, turn in enumerate(turns):
+                await app.text(1, 1, turn)
+                assert len(generator.messages) == index + 1
+            messages = generator.messages[-1]
+            user_messages = [m["content"] for m in messages if m["role"] == "user"]
+            assert user_messages[:-1] == turns[:-1]
+            assert user_messages[-1].endswith(turns[-1])
+            for fact in turns[:-1]:
+                assert fact in user_messages[-1]
+            assert len([m for m in messages if m["role"] == "assistant"]) == 4
+            app.reset(1, 1)
+            await app.text(1, 1, "Уже говорил про частое мочеиспускание")
+            assert len(generator.messages) == len(turns)
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())
+
+
+def test_static_new_patient_clarification_cannot_restore_previous_patient() -> None:
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            self.calls += 1
+            return "Обратитесь в ветеринарную клинику для осмотра животного."
+
+    async def scenario() -> None:
+        generator = Recorder()
+        app = ConversationService(
+            ConversationPipeline(generator, "Ветеринарный помощник"),
+            None,
+            rate_limit_seconds=0,
+        )
+        try:
+            await app.text(1, 1, "Кот, 8 лет. Частое мочеиспускание")
+            assert generator.calls == 1
+            await app.text(1, 1, "Теперь о другом животном")
+            assert app._sessions[(1, 1)].history == []
+            await app.text(1, 1, "2 дня")
+            assert generator.calls == 1
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())
+
+
+def test_new_species_does_not_receive_previous_patient_or_document() -> None:
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.messages: list[list[dict[str, str]]] = []
+
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            self.messages.append(messages)
+            return "Обсудите состояние животного с ветеринарным врачом."
+
+    async def scenario() -> None:
+        generator = Recorder()
+        app = ConversationService(
+            ConversationPipeline(generator, "Ветеринарный помощник"),
+            OCR("Кот, 8 лет. Гемоглобин 120 г/л"),
+            rate_limit_seconds=0,
+        )
+        try:
+            preview = await app.image(1, 1, b"image", caption="Кот, объясни анализ")
+            assert preview.confirmation_token
+            await app.confirm(1, 1, preview.confirmation_token)
+            await app.text(1, 1, "Собака, 2 года. Плохо ест")
+            assert len(generator.messages) == 2
+            assert generator.messages[-1] == [
+                {"role": "system", "content": "Ветеринарный помощник"},
+                {"role": "user", "content": "Собака, 2 года. Плохо ест"},
+            ]
+            assert len(app._sessions[(1, 1)].history) == 2
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prior_document", [False, True])
+def test_urgent_new_patient_clears_old_document_and_invalidates_inflight_reply(
+    prior_document: bool,
+) -> None:
+    from veterinary_helper.pipeline import ConversationPipeline
+
+    started, release = threading.Event(), threading.Event()
+
+    class Generator:
+        def generate(self, messages: list[dict[str, str]]) -> str:
+            if "Кот часто чешется" in messages[-1]["content"]:
+                started.set()
+                release.wait(2)
+            return "Обратитесь в ветеринарную клинику для осмотра животного."
+
+    async def scenario() -> None:
+        app = ConversationService(
+            ConversationPipeline(Generator(), "Ветеринарный помощник"),
+            OCR("Кот. Гемоглобин 120 г/л"),
+            rate_limit_seconds=0,
+        )
+        try:
+            if prior_document:
+                preview = await app.image(1, 1, b"image", caption="Кот, объясни анализ")
+                assert preview.confirmation_token
+                await app.confirm(1, 1, preview.confirmation_token)
+            pending = asyncio.create_task(app.text(1, 1, "Кот часто чешется"))
+            while not started.is_set():
+                await asyncio.sleep(0.001)
+            urgent = await app.text(1, 1, "Собака не может дышать")
+            assert "клиник" in urgent.text
+            assert app._sessions[(1, 1)].history == []
+            release.set()
+            assert (await pending).text == EXPIRED
+            assert app._sessions[(1, 1)].history == []
+        finally:
+            release.set()
+            await app.close()
+
+    asyncio.run(scenario())
