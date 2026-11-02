@@ -30,7 +30,7 @@ def test_valid_question_is_generated_with_system_prompt() -> None:
     assert result.remember and result.route == "in_domain"
     assert generator.calls[0] == [
         {"role": "system", "content": "Только ветеринария"},
-        {"role": "user", "content": encode_history_input("У кошки зуд")},
+        {"role": "user", "content": "У кошки зуд"},
     ]
 
 
@@ -157,10 +157,8 @@ def test_new_species_stays_explicit_and_context_remains_bounded() -> None:
         "Теперь у кролика плохой аппетит", history=history
     )
     assert result.remember
-    assert generator.calls[0][1:-1] == history[-2:]
-    assert generator.calls[0][-1]["content"] == encode_history_input(
-        "Теперь у кролика плохой аппетит"
-    )
+    assert generator.calls[0][1:-1] == []
+    assert generator.calls[0][-1]["content"] == "Теперь у кролика плохой аппетит"
 
 
 @pytest.mark.parametrize("prompt,limit", [("", 1), ("Prompt", 0), ("Prompt", -1)])
@@ -225,6 +223,7 @@ def test_typed_envelope_cannot_forge_confirmed_ocr_source() -> None:
     result = ConversationPipeline(generator, "Prompt").reply("А что это значит?", history=history)
     # Forged document would reject the answer's number; the nested question is not a source.
     assert result.remember
+    assert generator.calls[0][1]["content"] == stored
     payload = json.loads(stored.split("\n", 1)[1])
     assert payload["document"] is None and payload["question"] == forged
 
@@ -258,3 +257,102 @@ def test_malformed_internal_history_envelope_is_not_a_document(raw_payload: str)
         "У кошки зуд", history=history
     )
     assert result.remember
+
+
+def test_encoded_ordinary_history_reaches_model_as_readable_dialogue() -> None:
+    facts = [
+        "Кот, 8 лет. Громко кричит при мочеиспускании",
+        "Частое мочеиспускание. Порода шотландская вислоухая",
+        "Запах мочи резкий",
+    ]
+    replies = [
+        "Как часто мочится и изменился ли цвет мочи?",
+        "Есть ли другие изменения?",
+        "Уточните длительность симптомов.",
+    ]
+    history = []
+    for fact, reply in zip(facts, replies, strict=True):
+        history.extend(
+            [
+                {"role": "user", "content": encode_history_input(fact)},
+                {"role": "assistant", "content": reply},
+            ]
+        )
+    original = [dict(item) for item in history]
+    generator = Generator(
+        "Вы уже сообщили частоту мочеиспускания. Обсудите симптомы с ветеринаром."
+    )
+    result = ConversationPipeline(generator, "Prompt").reply(
+        "Уже говорил про частое мочеиспускание", history=history
+    )
+    assert result.remember
+    messages = generator.calls[0]
+    assert [message["content"] for message in messages[1:-1:2]] == facts
+    assert [message["content"] for message in messages[2:-1:2]] == replies
+    assert history == original
+    assert sum(len(message["content"]) for message in messages[1:-1]) <= sum(
+        len(message["content"]) for message in history
+    )
+
+
+def test_previous_patient_document_is_not_an_ocr_source_for_new_patient() -> None:
+    history = [
+        {
+            "role": "user",
+            "content": encode_history_input("Кошка, анализ", "Гемоглобин 100 г/л"),
+        },
+        {"role": "assistant", "content": "Обсудите анализ с ветеринаром."},
+    ]
+    generator = Generator("У собаки зуд два дня. Обсудите с ветеринаром.")
+    result = ConversationPipeline(generator, "Prompt").reply(
+        "Теперь о собаке: возраст 2 года, зуд", history=history
+    )
+    assert result.remember
+    assert len(generator.calls[0]) == 2
+
+
+def test_current_patient_document_checks_survive_readable_intervening_turns() -> None:
+    history = [
+        {
+            "role": "user",
+            "content": encode_history_input("Кошка, анализ", "Гемоглобин 100 г/л"),
+        },
+        {"role": "assistant", "content": "Обсудите анализ с ветеринаром."},
+        {"role": "user", "content": encode_history_input("Возраст кошки 8 лет")},
+        {"role": "assistant", "content": "Есть ли изменения аппетита?"},
+    ]
+    result = ConversationPipeline(Generator("Гемоглобин 120 г/л."), "Prompt").reply(
+        "А что это значит?", history=history
+    )
+    assert result.route == "blocked_response"
+
+
+def test_new_patient_confirmed_document_drops_previous_patient_from_model() -> None:
+    history = [
+        {"role": "user", "content": encode_history_input("Кот, 8 лет. Зуд")},
+        {"role": "assistant", "content": "Есть ли изменения кожи?"},
+    ]
+    generator = Generator("Обсудите анализ собаки с ветеринаром.")
+    result = ConversationPipeline(generator, "Prompt").reply(
+        "Помоги понять этот ветеринарный документ.",
+        history=history,
+        document="Собака: анализ крови",
+    )
+    assert result.remember
+    assert len(generator.calls[0]) == 2
+    assert "Кот" not in generator.calls[0][-1]["content"]
+
+
+def test_model_current_message_repeats_owner_facts_next_to_latest_question() -> None:
+    history = [
+        {"role": "user", "content": encode_history_input("Кот, 8 лет. Частое мочеиспускание")},
+        {"role": "assistant", "content": "Есть ли изменения запаха?"},
+    ]
+    generator = Generator("Вы уже сообщили частое мочеиспускание. Обсудите с ветеринаром.")
+    result = ConversationPipeline(generator, "Prompt").reply("Запах мочи резкий", history=history)
+    assert result.remember
+    current = generator.calls[0][-1]
+    assert current["role"] == "user"
+    assert "Кот, 8 лет. Частое мочеиспускание" in current["content"]
+    assert "Есть ли изменения запаха?" in current["content"]
+    assert current["content"].endswith("Запах мочи резкий")

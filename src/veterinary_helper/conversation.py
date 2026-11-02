@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, TypeVar
 
+from veterinary_helper.dialogue import active_history
 from veterinary_helper.ocr import OCRError, OCRResult
 from veterinary_helper.pipeline import PipelineResult, encode_history_input
 
@@ -270,6 +271,13 @@ class ConversationService:
             return ServiceReply(f"Пришлите текст от 1 до {limit} символов.")
         preflight = self._preflight(session, text)
         if not self._closed and preflight is not None and preflight.route == "urgent":
+            history = session.history if session.pending else active_history(session.history, text)
+            if session.busy or history != session.history:
+                # Urgent guidance takes precedence over an older in-flight answer,
+                # including the first request whose patient is not stored yet.
+                session.revision += 1
+                session.history = history
+                session.busy = False
             session.pending = None
             return ServiceReply(preflight.text)
         rejected = self._admit(session)
@@ -359,6 +367,9 @@ class ConversationService:
     async def _generate(
         self, key: Key, session: Session, text: str, *, document: str | None = None
     ) -> ServiceReply:
+        # Persist the patient boundary even if preflight returns a static clarification.
+        # Otherwise the next short answer could resurrect the previous patient's facts.
+        session.history = active_history(session.history, text, document)
         preflight = self._preflight(session, text, document=document)
         if preflight is not None:
             return ServiceReply(preflight.text)
