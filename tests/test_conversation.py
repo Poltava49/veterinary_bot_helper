@@ -672,3 +672,79 @@ def test_help_question_after_symptoms_reaches_model_without_restarting_dialogue(
             await app.close()
 
     asyncio.run(scenario())
+
+
+def test_end_clears_only_own_context_and_cancel_still_preserves_history() -> None:
+    async def scenario() -> None:
+        pipeline = Pipeline()
+        app = service(pipeline)
+        try:
+            await app.text(1, 10, "Кот, 8 лет. Зуд")
+            await app.text(1, 20, "Собака, 2 года. Плохой аппетит")
+            preview = await app.image(1, 10, b"image")
+            request = app.capture_request(1, 10)
+            ended = app.end(1, 10)
+            assert ended.route == "dialogue_ended"
+            assert "Диалог завершён" in ended.text
+            assert not app.is_request_current(request)
+            assert preview.confirmation_token
+            stale = await app.confirm(1, 10, preview.confirmation_token)
+            assert stale.text == EXPIRED and stale.route is None
+            await app.text(1, 10, "Новый вопрос о кролике")
+            assert pipeline.calls[-1][1] == []
+            app.cancel(1, 10)
+            await app.text(1, 10, "Продолжение о кролике")
+            assert len(pipeline.calls[-1][1]) == 2
+            await app.text(1, 20, "Продолжение о собаке")
+            assert len(pipeline.calls[-1][1]) == 2
+            assert "Собака" in pipeline.calls[-1][1][0]["content"]
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "kind", ["text_error", "ocr_error", "image_error", "text_timeout", "image_timeout"]
+)
+def test_end_suppresses_late_failures_and_timeouts(kind: str) -> None:
+    from veterinary_helper.ocr import OCRError
+
+    started, release = threading.Event(), threading.Event()
+
+    class FaultyPipeline(Pipeline):
+        def reply(self, text: str, **kwargs: Any) -> PipelineResult:
+            started.set()
+            release.wait(2)
+            raise RuntimeError("PRIVATE-MODEL-ERROR")
+
+    class FaultyOCR(OCR):
+        def extract(self, path: Path) -> OCRResult:
+            started.set()
+            release.wait(2)
+            if kind == "ocr_error":
+                raise OCRError("unavailable", "Распознавание недоступно.")
+            raise RuntimeError("PRIVATE-OCR-ERROR")
+
+    async def scenario() -> None:
+        app = service(FaultyPipeline(), FaultyOCR(), request_timeout_seconds=0.15)
+        try:
+            operation = (
+                app.text(1, 1, "Кот: зуд") if kind.startswith("text") else app.image(1, 1, b"image")
+            )
+            pending = asyncio.create_task(operation)
+            while not started.is_set():
+                await asyncio.sleep(0.001)
+            app.end(1, 1)
+            if not kind.endswith("timeout"):
+                release.set()
+            result = await pending
+            assert result.route == "cancelled"
+            assert "PRIVATE" not in result.text
+            assert app._sessions[(1, 1)].history == []
+            assert app._sessions[(1, 1)].pending is None
+        finally:
+            release.set()
+            await app.close()
+
+    asyncio.run(scenario())

@@ -23,14 +23,18 @@ WELCOME = (
     "Напишите вид и возраст животного, что вас беспокоит и как давно. "
     "Можно прислать фото документа — сначала вы проверите распознанный текст.\n\n"
     "Я не ставлю диагнозы и не назначаю лечение. Фото животных и рентгенов не анализирую. "
-    "При резком ухудшении состояния обратитесь в ветеринарную клинику."
+    "При резком ухудшении состояния обратитесь в ветеринарную клинику.\n\n"
+    "Можно продолжать диалог уточнениями. Для завершения нажмите «Завершить диалог» "
+    "или отправьте /end — история и документы будут очищены."
 )
 HELP = (
     "Напишите вопрос о животном или прикрепите фото ветеринарного документа "
     "в формате JPEG, PNG или WEBP. В подписи можно задать вопрос. "
     "После распознавания проверьте текст, особенно числа, единицы и названия препаратов.\n\n"
-    "/start — начало работы\n/help — помощь\n/reset — очистить диалог\n"
-    "/cancel — отменить текущий запрос\n/privacy — обработка данных"
+    "Можно продолжать диалог уточнениями. «Завершить диалог» или /end очищает историю "
+    "и документы; следующий вопрос начнёт новый диалог.\n\n"
+    "/start — начало работы\n/help — помощь\n/end — завершить диалог\n"
+    "/reset — очистить диалог\n/cancel — отменить текущий запрос\n/privacy — обработка данных"
 )
 DOCUMENT_HELP = (
     "Пришлите чёткое фото одной страницы ветеринарного документа либо файл JPEG, PNG "
@@ -105,7 +109,8 @@ def build_dispatcher(
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="Задать вопрос"), KeyboardButton(text="Загрузить документ")],
-            [KeyboardButton(text="Новый диалог"), KeyboardButton(text="Помощь")],
+            [KeyboardButton(text="Завершить диалог"), KeyboardButton(text="Новый диалог")],
+            [KeyboardButton(text="Помощь")],
         ],
         resize_keyboard=True,
         input_field_placeholder="Вопрос о животном или фото документа",
@@ -125,8 +130,12 @@ def build_dispatcher(
     dispatcher.update.outer_middleware(Deduplicate())
 
     async def send(message: Message, reply: ServiceReply) -> None:
+        if reply.route == "cancelled":
+            return
         chunks = split_message(reply.text)
         for index, chunk in enumerate(chunks):
+            if reply.request is not None and not service.is_request_current(reply.request):
+                return
             markup: ReplyKeyboardMarkup | InlineKeyboardMarkup = keyboard
             if reply.confirmation_token and index == len(chunks) - 1:
                 markup = InlineKeyboardMarkup(
@@ -210,7 +219,7 @@ def build_dispatcher(
                     "История хранится в памяти этого процесса отдельно для каждого пользователя: "
                     f"до {service.max_history_turns} обменов сообщениями. Срок бездействия — "
                     f"{minutes} минут, очистка выполняется каждые 30 секунд. "
-                    "/reset очищает историю и распознанный текст. "
+                    "/end и /reset очищают историю и распознанный текст. "
                     "При остановке бота история теряется. Временные изображения удаляются после "
                     "распознавания, в том числе при ошибках. Документы и сообщения не записываются "
                     "в технические логи и не используются для обучения.\n\n"
@@ -224,6 +233,14 @@ def build_dispatcher(
     async def reset(message: Message) -> None:
         if await allowed(message) and message.from_user:
             reply = service.reset(message.chat.id, message.from_user.id)
+            await activities.stop((message.chat.id, message.from_user.id))
+            await send(message, reply)
+
+    @router.message(Command("end"))
+    @router.message(F.text == "Завершить диалог")
+    async def end(message: Message) -> None:
+        if await allowed(message) and message.from_user:
+            reply = service.end(message.chat.id, message.from_user.id)
             await activities.stop((message.chat.id, message.from_user.id))
             await send(message, reply)
 
@@ -299,6 +316,7 @@ def build_dispatcher(
             )
             return
         bot, user_id = message.bot, message.from_user.id
+        request = service.capture_request(message.chat.id, user_id)
 
         async def load_image() -> ServiceReply:
             try:
@@ -306,11 +324,15 @@ def build_dispatcher(
                     await bot.download(attachment.file_id, destination=destination, timeout=20)
                     payload = destination.getvalue()
             except Exception:
-                return ServiceReply(
-                    "Не удалось загрузить изображение. Проверьте размер файла и попробуйте ещё раз."
+                return service.finish_request(
+                    request,
+                    ServiceReply(
+                        "Не удалось загрузить изображение. "
+                        "Проверьте размер файла и попробуйте ещё раз."
+                    ),
                 )
             return await service.image(
-                message.chat.id, user_id, payload, caption=message.caption or ""
+                message.chat.id, user_id, payload, caption=message.caption or "", request=request
             )
 
         await process(message, user_id, load_image())
@@ -366,6 +388,7 @@ async def run_bot(
                 BotCommand(command="start", description="Начать работу"),
                 BotCommand(command="help", description="Помощь"),
                 BotCommand(command="reset", description="Очистить диалог"),
+                BotCommand(command="end", description="Завершить диалог"),
                 BotCommand(command="cancel", description="Отменить запрос"),
                 BotCommand(command="privacy", description="Обработка данных"),
             ]

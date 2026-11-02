@@ -12,7 +12,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, TypeVar
@@ -49,6 +49,7 @@ class ServiceReply:
     text: str
     confirmation_token: str | None = None
     route: str | None = None
+    request: RequestToken | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -66,6 +67,15 @@ class Session:
     revision: int = 0
     last_request: float = float("-inf")
     busy: bool = False
+
+
+@dataclass(frozen=True)
+class RequestToken:
+    """Process-local operation identity, including the session's generation."""
+
+    key: Key
+    session: Session = field(repr=False)
+    revision: int
 
 
 class WorkCancelledError(Exception):
@@ -182,6 +192,14 @@ class ConversationService:
         session.last_request = float("-inf")
         return ServiceReply("История и распознанные документы очищены. Начнём новый диалог.")
 
+    def end(self, chat_id: int, user_id: int) -> ServiceReply:
+        self.reset(chat_id, user_id)
+        return ServiceReply(
+            "Диалог завершён. История и распознанные документы очищены. "
+            "Следующий вопрос начнёт новый диалог — укажите животное и что вас беспокоит.",
+            route="dialogue_ended",
+        )
+
     def cancel(self, chat_id: int, user_id: int) -> ServiceReply:
         session = self._session((chat_id, user_id))
         session.revision += 1
@@ -249,6 +267,19 @@ class ConversationService:
         self._prune()
         return self._sessions.get(key) is session and session.revision == revision
 
+    def capture_request(self, chat_id: int, user_id: int) -> RequestToken:
+        session = self._session((chat_id, user_id))
+        return RequestToken((chat_id, user_id), session, session.revision)
+
+    def is_request_current(self, request: RequestToken) -> bool:
+        return self._current(request.key, request.session, request.revision)
+
+    def finish_request(self, request: RequestToken, reply: ServiceReply) -> ServiceReply:
+        """Suppress stale successes and failures, and guard subsequent delivery."""
+        if not self.is_request_current(request):
+            return ServiceReply(EXPIRED, route="cancelled")
+        return replace(reply, request=request)
+
     def _preflight(
         self, session: Session, text: str, *, document: str | None = None
     ) -> PipelineResult | None:
@@ -286,22 +317,33 @@ class ConversationService:
             return rejected
         if session.pending:
             session.pending = PendingDocument(text, session.pending.caption, secrets.token_hex(8))
-            return self._preview(session.pending)
+            return self._preview(session.pending, request=self.capture_request(*key))
         return await self._generate(key, session, text)
 
-    def _preview(self, document: PendingDocument) -> ServiceReply:
+    def _preview(
+        self, document: PendingDocument, *, request: RequestToken | None = None
+    ) -> ServiceReply:
         return ServiceReply(
             "Распознанный текст документа:\n\n"
             + document.text
             + "\n\nПроверьте названия, числа и единицы. Нажмите «Текст верный» или "
             "отправьте исправленный текст одним сообщением. Для отмены — /cancel.",
             document.token,
+            request=request,
         )
 
     async def image(
-        self, chat_id: int, user_id: int, payload: bytes, *, caption: str = ""
+        self,
+        chat_id: int,
+        user_id: int,
+        payload: bytes,
+        *,
+        caption: str = "",
+        request: RequestToken | None = None,
     ) -> ServiceReply:
         key = (chat_id, user_id)
+        if request is not None and (request.key != key or not self.is_request_current(request)):
+            return ServiceReply(EXPIRED, route="cancelled")
         session = self._session(key)
         ocr = self.ocr
         if ocr is None:
@@ -315,7 +357,7 @@ class ConversationService:
         rejected = self._admit(session)
         if rejected:
             return rejected
-        revision = session.revision
+        request = request or RequestToken(key, session, session.revision)
         session.pending = None
 
         def recognize() -> OCRResult:
@@ -328,29 +370,35 @@ class ConversationService:
         try:
             result = await self._work(session, recognize)
         except TimeoutError:
-            return ServiceReply(TIMEOUT)
+            return self.finish_request(request, ServiceReply(TIMEOUT))
         except QueueFullError:
-            return ServiceReply(BUSY)
+            return self.finish_request(request, ServiceReply(BUSY))
         except WorkCancelledError:
-            return ServiceReply(EXPIRED)
+            return ServiceReply(EXPIRED, route="cancelled")
         except OCRError as error:
-            return ServiceReply(str(error))
+            return self.finish_request(request, ServiceReply(str(error)))
         except Exception:
-            return ServiceReply(
-                "Не удалось прочитать документ. Пришлите чёткое изображение JPEG, PNG или WEBP "
-                "с видимым текстом либо перепишите текст вручную. Фото животных и рентгенов "
-                "бот не анализирует."
+            return self.finish_request(
+                request,
+                ServiceReply(
+                    "Не удалось прочитать документ. Пришлите чёткое изображение JPEG, PNG или WEBP "
+                    "с видимым текстом либо перепишите текст вручную. Фото животных и рентгенов "
+                    "бот не анализирует."
+                ),
             )
-        if not self._current(key, session, revision):
-            return ServiceReply(EXPIRED)
+        if not self.is_request_current(request):
+            return ServiceReply(EXPIRED, route="cancelled")
         text = result.text.strip()
         if not text or len(text) > self.max_document_chars:
-            return ServiceReply(
-                "Не удалось получить текст подходящего объёма. Пришлите более чёткий "
-                "снимок отдельной страницы или введите текст вручную."
+            return self.finish_request(
+                request,
+                ServiceReply(
+                    "Не удалось получить текст подходящего объёма. Пришлите более чёткий "
+                    "снимок отдельной страницы или введите текст вручную."
+                ),
             )
         session.pending = PendingDocument(text, caption.strip(), secrets.token_hex(8))
-        return self._preview(session.pending)
+        return self._preview(session.pending, request=request)
 
     async def confirm(self, chat_id: int, user_id: int, token: str) -> ServiceReply:
         key = (chat_id, user_id)
@@ -374,22 +422,22 @@ class ConversationService:
         preflight = self._preflight(session, text, document=document)
         if preflight is not None:
             return ServiceReply(preflight.text, route=preflight.route)
-        revision = session.revision
+        request = RequestToken(key, session, session.revision)
         history = [dict(message) for message in session.history]
         try:
             result = await self._work(
                 session, lambda: self.pipeline.reply(text, history=history, document=document)
             )
         except TimeoutError:
-            return ServiceReply(TIMEOUT)
+            return self.finish_request(request, ServiceReply(TIMEOUT))
         except QueueFullError:
-            return ServiceReply(BUSY)
+            return self.finish_request(request, ServiceReply(BUSY))
         except WorkCancelledError:
-            return ServiceReply(EXPIRED)
+            return ServiceReply(EXPIRED, route="cancelled")
         except Exception:
-            return ServiceReply(FAILED)
-        if not self._current(key, session, revision):
-            return ServiceReply(EXPIRED)
+            return self.finish_request(request, ServiceReply(FAILED))
+        if not self.is_request_current(request):
+            return ServiceReply(EXPIRED, route="cancelled")
         if result.remember:
             user_text = encode_history_input(text, document)
             session.history.extend(
@@ -404,7 +452,7 @@ class ConversationService:
                 > self.max_history_chars
             ):
                 del session.history[:2]
-        return ServiceReply(result.text, route=result.route)
+        return self.finish_request(request, ServiceReply(result.text, route=result.route))
 
     async def close(self) -> None:
         self._closed = True
