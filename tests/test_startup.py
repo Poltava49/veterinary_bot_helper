@@ -37,10 +37,10 @@ def test_importing_modules_needs_no_optional_runtime_or_network(
         importlib.reload(importlib.import_module(module.name))
 
 
-def test_unimplemented_bot_exits_with_actionable_message() -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        bot.main()
+def test_bot_main_delegates_to_explicit_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from veterinary_helper import runtime
 
-    assert isinstance(exc_info.value.code, str)
-    assert "пока не реализован" in exc_info.value.code
-    assert "README.md" in exc_info.value.code
+    called: list[bool] = []
+    monkeypatch.setattr(runtime, "main", lambda: called.append(True))
+    bot.main()
+    assert called == [True]
