@@ -127,7 +127,8 @@ def callback(number: int, token: str, user_id: int = 7) -> Update:
     )
 
 
-def test_commands_buttons_text_and_duplicate_updates() -> None:
+@pytest.mark.parametrize("decorated", [False, True], ids=["legacy", "decorated"])
+def test_commands_buttons_text_and_duplicate_updates(decorated: bool) -> None:
     async def scenario() -> None:
         pipeline, session = Pipeline(), Session()
         app = ConversationService(pipeline, OCR(), rate_limit_seconds=0, mode_notice="Демо режим")
@@ -141,10 +142,10 @@ def test_commands_buttons_text_and_duplicate_updates() -> None:
                     "/privacy",
                     "/reset",
                     "/cancel",
-                    "Помощь",
-                    "Новый диалог",
-                    "Задать вопрос",
-                    "Загрузить документ",
+                    "❓ Помощь" if decorated else "Помощь",
+                    "✨ Новый диалог" if decorated else "Новый диалог",
+                    "💬 Задать вопрос" if decorated else "Задать вопрос",
+                    "📄 Загрузить документ" if decorated else "Загрузить документ",
                     "/unknown",
                     "У кошки вопрос",
                 ],
@@ -152,6 +153,15 @@ def test_commands_buttons_text_and_duplicate_updates() -> None:
             ):
                 await dispatcher.feed_update(bot, update(number, text=value))
             assert len(session.sent) == 11
+            keyboard = session.sent[0].reply_markup.model_dump(exclude_none=True)
+            assert [
+                [(button["text"], button.get("style")) for button in row]
+                for row in keyboard["keyboard"]
+            ] == [
+                [("💬 Задать вопрос", "primary"), ("📄 Загрузить документ", "primary")],
+                [("🏁 Завершить диалог", "danger"), ("✨ Новый диалог", "success")],
+                [("❓ Помощь", None)],
+            ]
             assert "Демо режим" in session.sent[0].text
             assert "Завершить диалог" in session.sent[0].text
             assert "/end" in session.sent[1].text
@@ -200,7 +210,13 @@ def test_photo_preview_then_confirm_caption_and_no_cross_user_confirmation() -> 
             assert not pipeline.calls
             assert session.downloads == 1
             keyboard = session.sent[-1].reply_markup
-            token = keyboard.inline_keyboard[0][0].callback_data.removeprefix("ocr:")
+            confirm = keyboard.inline_keyboard[0][0]
+            token = confirm.callback_data.removeprefix("ocr:")
+            assert confirm.model_dump(exclude_none=True) == {
+                "text": "✅ Текст верный",
+                "style": "success",
+                "callback_data": f"ocr:{token}",
+            }
             await dispatcher.feed_update(bot, callback(2, token, user_id=8))
             assert not pipeline.calls
             assert "устарел" in session.sent[-1].text
@@ -655,7 +671,7 @@ def test_dispatcher_shutdown_stops_typing_before_worker_release(fast_typing: Non
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("command", ["/end", "Завершить диалог"])
+@pytest.mark.parametrize("command", ["/end", "Завершить диалог", "🏁 Завершить диалог"])
 def test_end_dialogue_acknowledges_and_next_question_has_no_history(command: str) -> None:
     class HistoryPipeline(Pipeline):
         def __init__(self) -> None:
@@ -678,7 +694,7 @@ def test_end_dialogue_acknowledges_and_next_question_has_no_history(command: str
             assert session.sent[-1].text == "Ответ <без HTML> на русском"
             keyboard = session.sent[-1].reply_markup
             assert any(
-                button.text == "Завершить диалог" for row in keyboard.keyboard for button in row
+                button.text == "🏁 Завершить диалог" for row in keyboard.keyboard for button in row
             )
             await dispatcher.feed_update(bot, update(2, text="Симптом сохраняется"))
             assert pipeline.histories[-1]
