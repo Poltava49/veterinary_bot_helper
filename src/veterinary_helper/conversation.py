@@ -218,7 +218,15 @@ class ConversationService:
 
         future = loop.run_in_executor(self._executor, guarded_operation)
 
+        released = False
+
         def finished(done: asyncio.Future[T]) -> None:
+            # Both this callback and the awaiting coroutine run on the event loop.
+            # An already-completed Future can be awaited before its callbacks run.
+            nonlocal released
+            if released:
+                return
+            released = True
             self._queued -= 1
             if session.revision == revision:
                 session.busy = False
@@ -227,7 +235,13 @@ class ConversationService:
                 done.exception()
 
         future.add_done_callback(finished)
-        return await asyncio.wait_for(asyncio.shield(future), self.request_timeout_seconds)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), self.request_timeout_seconds)
+        finally:
+            # Release completed work synchronously before admitting the next request.
+            # Timed-out work retains its slot until the real Future completes.
+            if future.done():
+                finished(future)
 
     def _current(self, key: Key, session: Session, revision: int) -> bool:
         self._prune()

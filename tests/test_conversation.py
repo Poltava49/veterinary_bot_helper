@@ -425,3 +425,56 @@ def test_document_history_has_structured_boundaries() -> None:
             await app.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_completed_worker_releases_before_deferred_callbacks(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    """An immediate result must not rely on the Future callback scheduling order."""
+    from collections.abc import Callable
+    from contextvars import Context
+
+    callbacks: list[tuple[Callable[..., None], asyncio.Future[Any]]] = []
+
+    class DeferredCallbacksFuture(asyncio.Future[Any]):
+        def add_done_callback(
+            self, callback: Callable[..., None], *, context: Context | None = None
+        ) -> None:
+            # Deliberately hold callbacks until after both sequential requests.
+            callbacks.append((callback, self))
+
+    async def scenario() -> None:
+        pipeline = Pipeline(fail=fail)
+        app = service(pipeline, max_queue_size=1)
+        loop = asyncio.get_running_loop()
+
+        def complete_immediately(
+            executor: Any, operation: Callable[[], Any]
+        ) -> asyncio.Future[Any]:
+            future = DeferredCallbacksFuture()
+            try:
+                future.set_result(operation())
+            except Exception as error:
+                future.set_exception(error)
+            return future
+
+        try:
+            with monkeypatch.context() as scoped:
+                scoped.setattr(loop, "run_in_executor", complete_immediately)
+                for text in ("Первый вопрос", "Следующий вопрос"):
+                    reply = await app.text(1, 1, text)
+                    assert reply.text == (FAILED if fail else "Ответ на русском")
+                    assert app._queued == 0
+                    assert app._sessions[(1, 1)].busy is False
+                assert len(pipeline.calls) == 2
+                assert len(callbacks) == 2
+                for callback, future in callbacks:
+                    callback(future)
+                    callback(future)  # Releasing the same completion is idempotent.
+                assert app._queued == 0
+                assert app._sessions[(1, 1)].busy is False
+        finally:
+            await app.close()
+
+    asyncio.run(scenario())
